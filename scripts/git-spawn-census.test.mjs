@@ -10,13 +10,13 @@ import { scanGitSpawns, collectScriptsMjs, gitBlobId } from './lib/git-env-censu
 
 const ROOM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// The one carrier the census flags, pinned with its reason: the spawn at :79 is its one finding; the spawn at :132 takes the same gitEnv() and is not counted, because the census reads only spawnSync and execFileSync. It is a byte-equal copy of a house source, so the room cannot fix it room-side.
+// The one carrier the census flags, pinned with its reason: the spawn at :78 is its one finding; the spawn at :131 takes the same gitEnv() and is not counted, because the census reads only spawnSync and execFileSync. It is a byte-equal copy of a house source, so the room cannot fix it room-side.
 // (scripts/secret-scan.test.mjs was the second carrier until 09b: the canon's file (.github templates/published-code) builds every child environment from named keys and reads clean with no pin.)
 const PINS = [
   {
     rel: 'scripts/secret-gate.mjs',
-    blob: '235bf5b5b4dffaa814c07b7c56b5499232937b2b',
-    why: 'canon secret gate (.github templates/published-code, ea92a58): keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design, because a commit is made from the index git names in GIT_INDEX_FILE (its gitEnv() copies process.env minus every other GIT_ name); its one census finding is scripts/secret-gate.mjs:79; the spawn at :132 takes the same gitEnv() and is not counted, because the census reads only spawnSync and execFileSync. REMOVE when the canon gate builds its env from named keys',
+    blob: '8a10f8625de40e967a7131d0e4697b36684a69a2',
+    why: 'canon secret gate (.github templates/published-code, 1a5a941): keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design, because a commit is made from the index git names in GIT_INDEX_FILE (its gitEnv() copies process.env minus every other GIT_ name); its one census finding is scripts/secret-gate.mjs:78; the spawn at :131 takes the same gitEnv() and is not counted, because the census reads only spawnSync and execFileSync. REMOVE when the canon gate builds its env from named keys',
   },
 ];
 

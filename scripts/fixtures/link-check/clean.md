@@ -5,3 +5,5 @@ with no findings: a same-file anchor and a cross-file `file.md#anchor` link, bot
 resolving under THE RULE (CWK-098).
 
 See [self](#clean-fixture) and [the target](./clean-target.md#some-heading).
+
+External forms the engine skips: [web](https://example.com/page), [mail](mailto:someone@example.com), and [protocol-relative](//example.com/page).

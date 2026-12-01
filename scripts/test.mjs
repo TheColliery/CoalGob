@@ -35,6 +35,8 @@ const TEST_FILES = [
   'git-spawn-census.test.mjs',
   'front-door-links.test.mjs',
   'lib/link-check.test.mjs',
+  'lib/git-probes.test.mjs',
+  'lib/test-teardown.test.mjs',
 ];
 
 const HEAP_MB = 2048;

@@ -1,15 +1,13 @@
-// Dev-only test helper (16e, CWK2-041): the TEARDOWN removal of a temp project that ran git. scripts/ never reaches plugin/ (build-plugin.mjs copies skills, hooks,
-// commands, agents, plugin.json and the plugin README only), so nothing here ships; the shipped code never imports it.
+// Dev-only test helper: the removal of a temp project that ran git. Nothing under scripts/ ships: this room's plugin/ dist is built from skills, hooks,
+// commands, agents, plugin.json and the plugin README, and the shipped code never imports this file.
 //
 // THE CLASS. Windows refuses to remove a directory a live process holds as its cwd. When spawnSync kills Git for Windows' launcher (cmd\git.exe) on a timeout,
 // on ENOBUFS, or on a stdin error, the real git.exe the launcher started lives on with its cwd inside the test project, and spawnSync cannot wait for a
 // grandchild. A plain fs.rmSync in the test's teardown then raises EBUSY or EPERM (CI: windows-latest, where the launcher is first on PATH; this box finds the
-// real git first and never shows it). The cure is CoalWash's removeTree (v1.12.4, CoalWorks/CoalWash/scripts/lib/test-plan.mjs): fresh rmSync calls, retried
-// on a hold code until a budget, then a throw so a real leak stays loud. Its three readings are cited by path, not pasted here:
-//   - the witness and the linger time (2.9-7.6 s, n=6): CoalWash scratchpad/14a, e63-witness.out and e63-linger.out, in the "Fire 63" section of
-//     CoalWorks/CoalWash/scratchpad/r15/build.return.md;
-//   - why node's own { maxRetries, retryDelay } is not the instrument (it waits for one holding shape and not another): e63-retryopt-2.out, e63-rmprobe.out;
-//   - the held-cwd red and green: test-plan.test.mjs in CoalWash, and scripts/lib/test-teardown.test.mjs here.
+// real git first and never shows it).
+// The cure is removeTree below: fresh rmSync calls, retried on a hold code until a budget, then a throw so a real leak stays loud.
+// Provenance: ported from CoalBoard's scripts/lib/test-teardown.mjs (16e, CWK2-041). Its measured readings (the linger time, why node's own retry
+// option did not fit) are in CoalBoard's and CoalWash's scratch, not in this room. The held-cwd test is test-teardown.test.mjs beside this file.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

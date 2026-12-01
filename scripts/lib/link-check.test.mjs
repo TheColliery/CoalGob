@@ -1,6 +1,8 @@
 // CoalGob port of CoalBoard's link-check tests (R-025). Tests for scripts/lib/link-check.mjs against the measured
 // slug oracle (the 39 vectors are embedded here verbatim, invisible code points as explicit \u escapes
 // where a literal character risks silent mis-transcription).
+// Provenance: CoalBoard's scripts/lib/link-check.test.mjs at 58e7a61. The ticket labels and scratch paths in the body (CWK-120, r34, CodeRabbit PR 19,
+// CoalTipple HIGH-1, the slug-oracle paths) are CoalBoard's, not this room's; the vectors themselves are embedded in this file.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, writeFileSync, mkdirSync, existsSync, symlinkSync } from 'node:fs';
@@ -55,7 +57,7 @@ function sandboxVars(t) {
   return { HOME: home, USERPROFILE: home, TMPDIR: tmp, TMP: tmp, TEMP: tmp };
 }
 
-// The 39 canonical vectors (10 census, 29 probe), from slug-oracle-2026-09.test-vectors.json.
+// The 39 canonical vectors (10 census, 29 probe), embedded here verbatim; their source JSON is in CoalBoard scratch, not in this room.
 const VECTORS = [
   { where: 'CoalMine-README:145', heading: 'Commands', anchor: 'commands', needsHistory: false },
   { where: 'CoalHearth-README:3', heading: '🔥 CoalHearth', anchor: '-coalhearth', needsHistory: false },
@@ -299,7 +301,7 @@ test('link-check (30a class i): a git that runs past its deadline exits 1 and na
 
 // (ii), red first: a copy of link-check.mjs alone (no git-env.mjs beside it) fails by its own FAIL line and a non-zero exit, never a link-time crash.
 test('link-check (30a class ii): a copy alone, with its lib missing, prints a FAIL line and exits 1 with no module-load crash', () => {
-  const sb = mkdtempSync(path.join(tmpdir(), 'cb-link-alone-'));
+  const sb = mkdtempSync(path.join(tmpdir(), 'cg-link-alone-'));
   try {
     const cp = path.join(sb, 'link-check.mjs');
     copyFile30a(LINK_CLI, cp);

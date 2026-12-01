@@ -3,6 +3,8 @@
 // POST /markdown render: CoalBoard reproduced 998/998 anchors against it
 // (scratchpad/r34/ref/slug-oracle-2026-09.md in CoalBoard). Zero-dep, node builtins only,
 // plus this room's canon git helpers (git-probes.mjs, git-env.mjs).
+// Provenance: CoalBoard's scripts/lib/link-check.mjs at 58e7a61. The ticket labels and scratch paths inside (CWK-120, r34, CodeRabbit PR 19,
+// CoalTipple HIGH-1, the slug-oracle paths) are CoalBoard's, not this room's, and cite files that are not in this room.
 //
 // Exported pure pieces: slug, renderInline, anchorsFor, checkFile, Anchorer -- tests
 // import these directly. `main()` is guarded so importing this file never runs the CLI.

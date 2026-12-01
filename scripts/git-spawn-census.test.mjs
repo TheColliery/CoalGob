@@ -15,8 +15,8 @@ const ROOM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PINS = [
   {
     rel: 'scripts/secret-gate.mjs',
-    blob: '8a10f8625de40e967a7131d0e4697b36684a69a2',
-    why: 'canon secret gate (.github templates/published-code, 1a5a941): keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design, because a commit is made from the index git names in GIT_INDEX_FILE (its gitEnv() copies process.env minus every other GIT_ name); its one census finding is scripts/secret-gate.mjs:78; the spawn at :131 takes the same gitEnv() and is not counted, because the census reads only spawnSync and execFileSync. REMOVE when the canon gate builds its env from named keys',
+    blob: '675818d00324205bb99234cdd365696b3190041c',
+    why: 'canon secret gate (.github templates/published-code, 3973e88): keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design, because a commit is made from the index git names in GIT_INDEX_FILE (its gitEnv() copies process.env minus every other GIT_ name); its one census finding is scripts/secret-gate.mjs:78; the spawn at :131 takes the same gitEnv() and is not counted, because the census reads only spawnSync and execFileSync. REMOVE when the canon gate builds its env from named keys',
   },
 ];
 

@@ -4,8 +4,13 @@ All notable changes to CoalGob are documented here. Format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Added
+
+- The `link-check` workflow and its engine `scripts/lib/link-check.mjs` check every tracked `.md` file's relative links and anchors on every push and pull request.
+
 ### Changed
 
+- The README declares its five missing spine rows (Install, Commands, Configure, Permissions, Benchmark) as N/A under Status, and its status line no longer pins a version; the current version is in this file and `.claude-plugin/plugin.json`.
 - The command classifier's work is bounded by the length of the command it reads for the shapes SECURITY.md names under Structural Safety. An `mv` whose destination set would expand past the larger of eight times the total length of its arguments, flags included, and 65,536 characters returns `OUT_OF_SCOPE` with `kind: unjudged` instead of one `DESTRUCTION` per source; a long run of unrecognised words after a prefix is read with work linear in its length; a chain of `for x do` links searches each `do` from the next word, so its work is linear in the chain's length. A long run of names the classifier inspects but does not route, behind a prefix, still costs work that grows faster than the command's length; its verdict is unchanged, and SECURITY.md names it. Every other verdict is unchanged (`scripts/lib/parser.test.mjs`: `bounds the mv destination set to the command length, admitting the excess as unjudged`, `parses a long run of unrecognised words with secondary-walk work linear in its length`, and `the for-do lookahead inspects each word a bounded number of times, so its work is linear in a chain of for x do`).
 
 ## [0.1.0-beta.4] - 2026-10-17

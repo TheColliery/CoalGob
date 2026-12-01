@@ -46,7 +46,7 @@ do would turn CoalGob into a general command classifier instead of a destruction
 
 ## Status
 
-**Pre-release `0.1.0-beta.4`.** The shipped surface is the classifier engine and nothing else:
+**Pre-release.** The current version is in [CHANGELOG.md](CHANGELOG.md). The shipped surface is the classifier engine and nothing else:
 
 - **Ships:** `scripts/lib/tokenizer.mjs` and `scripts/lib/parser.mjs`—a pure function that takes a
   Bash-style command string and returns a three-valued verdict—and the test suite that pins it
@@ -55,6 +55,12 @@ do would turn CoalGob into a general command classifier instead of a destruction
   trash routing, a capability probe, and a `plugin/` distribution. You cannot install CoalGob to guard
   anything today. Each absence and the trigger it is owed at is recorded in
   [CHANGELOG.md](CHANGELOG.md).
+
+- **Install:** N/A. Nothing installs. There is no plugin, skill or hook yet; the engine runs from a clone as `node scripts/test.mjs`.
+- **Commands:** N/A. No command, skill or hook ships, so there is none to invoke.
+- **Configure:** N/A. No hook reads configuration yet; the config key set is owed with the first hook (see CHANGELOG).
+- **Permissions:** N/A. There is no hook, skill or agent to hold a permission. The engine never executes a command, reads a file or opens a connection.
+- **Benchmark:** N/A. No benchmark is published; the classifier's measured ceiling is under [Known ceiling](#known-ceiling).
 
 The verdicts, so a reader can judge what the engine claims:
 

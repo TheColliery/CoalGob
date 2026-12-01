@@ -32,6 +32,83 @@ function isCommandPosition(tokens) {
   return prev.type === 'word' && !prev.quoted && prev.commandPos === true && BRACKET_TEST_PRECEDERS.has(prev.value);
 }
 
+const CR_ERROR = 'a carriage return that is not at a line end is read differently by MSYS bash and GNU bash';
+
+// Does the `$` at `i` OPEN a `$'..'` / `$".."` run? Bash's own token rule (16f bounce 2, H2 + M4; bounce 3, H3): consecutive UNESCAPED
+// `$` characters pair off as `$$` (the PID parameter), so only an ODD run's last `$` is the opener; a `$` escaped by a backslash is a
+// literal and starts no run (`\$$'..'` is a literal dollar, then an opener). Bash removes a backslash-newline (a line continuation)
+// BEFORE it tokenizes, so a `$`, a backslash-newline and `$'..'` read to it as `$$'..'`: the region of `$`, backslash, CR and newline
+// characters before `i` is read FORWARD, the way bash joins the line (counting raw characters backwards could not tell a continuation from
+// a real newline). In that region: a backslash-newline pair is skipped; a backslash before a `$` or a backslash is an escaped literal that
+// ends the run; a newline, or a CR then newline, ends it. A CR that is NOT directly before a newline, and a backslash directly before a CR,
+// are where MSYS bash (deletes every CR) and GNU bash (keeps it) part ways: that is the dialect error tokenize() pushes for the whole input
+// (CG-14, which absorbed the CG-13 special case that stood here), so this predicate does not decide it. ONE predicate for the word scanner
+// and the heredoc delimiter reader, so the two cannot drift. CITED SOURCE: bash 5.x RAN (scratchpad/16f/b3-*.out, b4-before.out,
+// b4-after.out; the reviewer's rv-re2b / rv-re3a / rv-re3b brute force).
+function dollarOpensQuote(input, i) {
+  let start = i;
+  while (start > 0 && (input[start - 1] === '$' || input[start - 1] === '\\' || input[start - 1] === '\n' || input[start - 1] === '\r')) start--;
+  let run = 0;
+  let j = start;
+  while (j < i) {
+    const c = input[j];
+    if (c === '\r') {
+      // A CR that is not directly before a newline is the dialect error CG-14 pushes for the whole input (tokenize, end), so what this
+      // predicate answers for it does not matter; a CR then newline is a line end in both dialects and ends the run.
+      run = 0;
+      j += input[j + 1] === '\n' ? 2 : 1;
+      continue;
+    }
+    if (c === '\\') {
+      if (input[j + 1] === '\n') { j += 2; continue; }
+      if (j + 1 === i) return false; // the backslash escapes the `$` at i itself: a literal, no opener
+      run = 0; // an escaped `$` or an escaped backslash is a literal and ends the run
+      j += 2;
+      continue;
+    }
+    run = c === '$' ? run + 1 : 0;
+    j++;
+  }
+  return run % 2 === 0;
+}
+
+// ANSI-C quoting body (`$'...'`), shared by the word scanner and the heredoc delimiter (16f bounce M1: one decoder, never two
+// drifting copies). `start` is the index just after the opening `$'`. Returns { value, next, closed }; `next` is past the
+// closing quote (or the end of input when it never closes). Decodes exactly the escape set the word scanner always did.
+function readAnsiC(input, start) {
+  const n = input.length;
+  let i = start;
+  let value = '';
+  let closed = false;
+  while (i < n) {
+    const dc = input[i];
+    if (dc === "'") { i++; closed = true; break; }
+    if (dc === '\\' && i + 1 < n) {
+      const esc = input[i + 1];
+      const simple = {
+        a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n',
+        r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?',
+      };
+      if (esc in simple) { value += simple[esc]; i += 2; continue; }
+      if (esc === 'x') {
+        const hex = /^[0-9a-fA-F]{1,2}/.exec(input.slice(i + 2, i + 4));
+        if (hex) { value += String.fromCharCode(parseInt(hex[0], 16)); i += 2 + hex[0].length; continue; }
+      }
+      if (/[0-7]/.test(esc)) {
+        const oct = /^[0-7]{1,3}/.exec(input.slice(i + 1, i + 4));
+        if (oct) { value += String.fromCharCode(parseInt(oct[0], 8) & 0xff); i += 1 + oct[0].length; continue; }
+      }
+      if (esc === 'c' && i + 2 < n) {
+        value += String.fromCharCode(input[i + 2].toUpperCase().charCodeAt(0) ^ 0x40);
+        i += 3; continue;
+      }
+      value += esc; i += 2; continue;
+    }
+    value += dc; i++;
+  }
+  return { value, next: i, closed };
+}
+
 // ponytail: 206 lines at declaration (defence round 3) - over the 50-line
 // function-length signal. The bracket/paren/redirect branches could split
 // into helpers, but see the file-header declaration: extraction is
@@ -71,6 +148,34 @@ export function tokenize(input) {
     parenDepth = 0;
   }
 
+  // CG-9 (16f, Group 111): heredoc delimiters wait here until the operator
+  // line ends - bash reads the BODIES after that line's newline, in the
+  // order the operators appeared, and the rest of the operator line is
+  // ordinary shell (RUN, bash 5.3.15, scratchpad/16f/heredoc-probe.out).
+  const pendingHeredocs = [];
+  // CG-14 (17c): the [start, end) index range of every heredoc body read, so the CR rule below can leave body text alone.
+  const bodyRanges = [];
+  function readHeredocBodies() {
+    for (const h of pendingHeredocs) {
+      let terminated = false;
+      const bodyStart = i;
+      while (i < n) {
+        const lineEndIdx = input.indexOf('\n', i);
+        const lineEnd = lineEndIdx === -1 ? n : lineEndIdx;
+        const line = input.slice(i, lineEnd);
+        const compareLine = h.stripTabs ? line.replace(/^\t+/, '') : line;
+        i = lineEndIdx === -1 ? n : lineEndIdx + 1;
+        if (compareLine === h.delim) { terminated = true; break; }
+        // CG-14: a line that matches the delimiter only once a trailing CR is ignored ends the body on MSYS (it deletes the CR) and does
+        // not on GNU, so the two dialects disagree on where the body stops: a tokenizer error, never a verdict.
+        if (compareLine.replace(/\r$/, '') === h.delim.replace(/\r$/, '')) errors.push(CR_ERROR);
+      }
+      bodyRanges.push([bodyStart, i]);
+      if (!terminated) errors.push('unterminated heredoc');
+    }
+    pendingHeredocs.length = 0;
+  }
+
   function fdPrefixAdjacent() {
     const last = tokens[tokens.length - 1];
     return last && last.type === 'word' && !last.quoted && /^[0-9]+$/.test(last.value) && last.end === i
@@ -82,13 +187,15 @@ export function tokenize(input) {
     const c = input[i];
 
     if (c === ' ' || c === '\t') { i++; continue; }
-    if (c === '\n') { pushSeparator('\n'); i++; continue; }
+    if (c === '\n') { pushSeparator('\n'); i++; readHeredocBodies(); continue; }
     if (c === ';') {
       // Inside an open arithmetic context, `;` is the C-style for-loop's
       // own clause separator (`for (( expr1 ; expr2 ; expr3 ))`, bash's
-      // compound-command grammar) - not a command separator. Every other
-      // separator (&&, ||, |, &, \n) still force-closes parenDepth
-      // unconditionally, bounding an unbalanced `((` the same way.
+      // compound-command grammar) - not a command separator. While
+      // parenDepth > 0 `||`, `&&`, `|` and `&` are inert words too (the
+      // arithmetic operators, below), so only a newline ends the context:
+      // it is the one separator that still force-closes parenDepth, which
+      // bounds an unbalanced `((` at the end of its line.
       if (parenDepth > 0) { i++; continue; }
       pushSeparator(';');
       i++; continue;
@@ -236,11 +343,16 @@ export function tokenize(input) {
         const opValue = input[i + 2] === '-' ? '<<-' : '<<';
         i += opValue.length;
         tokens.push({ type: 'op', value: opValue });
-        // A heredoc body is opaque to this parser (a heredoc is
-        // OUT_OF_SCOPE, never silently NO_MATCH) - swallow it whole so its
-        // internal newlines/`;`/`&&` never fabricate fake top-level
-        // segments, then force a segment break at its own boundary so the
-        // command that follows is never folded into the heredoc's segment.
+        // A heredoc BODY is opaque to this parser (a heredoc is
+        // OUT_OF_SCOPE, never silently NO_MATCH) - it is read whole when
+        // the operator line ends (readHeredocBodies), so its internal
+        // newlines/`;`/`&&` never fabricate fake top-level segments. The
+        // REST of the operator line is tokenized as ordinary shell: a
+        // redirect or a command after the delimiter is seen (CG-9). The
+        // delimiter word ends at an unquoted metacharacter, as bash's
+        // does (`<<EOF;echo`, `<<EOF>out`, `<<EOF|tr`), and may be
+        // quoted (`'..'`, `".."`, a backslash before a character) so
+        // it may hold spaces.
         while (i < n && (input[i] === ' ' || input[i] === '\t')) i++;
         let delim = '';
         let quoteChar = null;
@@ -248,26 +360,28 @@ export function tokenize(input) {
           const ch = input[i];
           if (quoteChar) {
             if (ch === quoteChar) { quoteChar = null; i++; continue; }
+            // Inside double quotes a backslash escapes only `"`, `\`, `$` and a backtick (bash quote removal); before any other
+            // character it is kept (RUN, bash 5.x: `"E\nOF"` is the delimiter E\nOF).
+            if (quoteChar === '"' && ch === '\\' && i + 1 < n && '"\\$`'.includes(input[i + 1])) { delim += input[i + 1]; i += 2; continue; }
             delim += ch; i++; continue;
           }
+          // `$'..'` is ANSI-C quoting (decoded like the word scanner does) and `$".."` is a double-quoted run whose `$` is dropped:
+          // bash quote removal on the delimiter word (16f bounce M1; an unquoted `$EOF` stays the literal `$EOF`).
+          if (ch === '$' && input[i + 1] === "'" && dollarOpensQuote(input, i)) {
+            const ansi = readAnsiC(input, i + 2);
+            delim += ansi.value;
+            i = ansi.next;
+            if (!ansi.closed) errors.push('unterminated ANSI-C quote');
+            continue;
+          }
+          if (ch === '$' && input[i + 1] === '"' && dollarOpensQuote(input, i)) { i++; continue; }
           if (ch === '"' || ch === "'") { quoteChar = ch; i++; continue; }
-          if (ch === ' ' || ch === '\t' || ch === '\n') break;
+          if (ch === '\\' && i + 1 < n && input[i + 1] !== '\n') { delim += input[i + 1]; i += 2; continue; }
+          if (' \t\n;&|()<>'.includes(ch)) break;
           delim += ch; i++;
         }
         tokens.push({ type: 'word', value: delim, end: i });
-        while (i < n && input[i] !== '\n') i++;
-        if (i < n) i++;
-        let terminated = false;
-        while (i < n) {
-          const lineEndIdx = input.indexOf('\n', i);
-          const lineEnd = lineEndIdx === -1 ? n : lineEndIdx;
-          const line = input.slice(i, lineEnd);
-          const compareLine = opValue === '<<-' ? line.replace(/^\t+/, '') : line;
-          i = lineEndIdx === -1 ? n : lineEndIdx + 1;
-          if (compareLine === delim) { terminated = true; break; }
-        }
-        if (!terminated) errors.push('unterminated heredoc');
-        pushSeparator('\n');
+        pendingHeredocs.push({ delim, stripTabs: opValue === '<<-' });
       } else {
         fdPrefixAdjacent();
         tokens.push({ type: 'op', value: '<' }); i++;
@@ -319,37 +433,12 @@ export function tokenize(input) {
       // stated: `\uHHHH`/`\UHHHHHHHH` unicode escapes are NOT decoded -
       // this parser's verb tables are ASCII strings by construction, so
       // a unicode-escaped spelling could never match one regardless.
-      if (ch === '$' && input[i + 1] === "'") {
+      if (ch === '$' && input[i + 1] === "'" && dollarOpensQuote(input, i)) {
         sawQuote = true;
-        i += 2;
-        let closed = false;
-        while (i < n) {
-          const dc = input[i];
-          if (dc === "'") { i++; closed = true; break; }
-          if (dc === '\\' && i + 1 < n) {
-            const esc = input[i + 1];
-            const simple = {
-              a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n',
-              r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?',
-            };
-            if (esc in simple) { value += simple[esc]; i += 2; continue; }
-            if (esc === 'x') {
-              const hex = /^[0-9a-fA-F]{1,2}/.exec(input.slice(i + 2, i + 4));
-              if (hex) { value += String.fromCharCode(parseInt(hex[0], 16)); i += 2 + hex[0].length; continue; }
-            }
-            if (/[0-7]/.test(esc)) {
-              const oct = /^[0-7]{1,3}/.exec(input.slice(i + 1, i + 4));
-              if (oct) { value += String.fromCharCode(parseInt(oct[0], 8) & 0xff); i += 1 + oct[0].length; continue; }
-            }
-            if (esc === 'c' && i + 2 < n) {
-              value += String.fromCharCode(input[i + 2].toUpperCase().charCodeAt(0) ^ 0x40);
-              i += 3; continue;
-            }
-            value += esc; i += 2; continue;
-          }
-          value += dc; i++;
-        }
-        if (!closed) { errors.push('unterminated ANSI-C quote'); i = n; brokeOnError = true; break; }
+        const ansi = readAnsiC(input, i + 2);
+        value += ansi.value;
+        i = ansi.next;
+        if (!ansi.closed) { errors.push('unterminated ANSI-C quote'); i = n; brokeOnError = true; break; }
         continue;
       }
       // Locale-translation quoting (`$"..."`) - with no translation
@@ -357,9 +446,26 @@ export function tokenize(input) {
       // is consumed without joining the value and the plain double-
       // quote branch below takes over unchanged (its own escaping rules
       // already apply - this is NOT ANSI-C quoting).
-      if (ch === '$' && input[i + 1] === '"') { i++; continue; }
+      if (ch === '$' && input[i + 1] === '"' && dollarOpensQuote(input, i)) { i++; continue; }
       if (ch === '\\' && !isWindowsDrivePath && /^[A-Za-z]:$/.test(input.slice(i - 2, i))) {
         isWindowsDrivePath = true;
+      }
+      // CG-10 (16f, Group 112): inside a drive-letter path word a backslash
+      // before a QUOTE is where bash and cmd.exe part ways - bash makes the
+      // quote a literal character, the drive-path reading would let it open
+      // a quoted run that swallows `&& rm -rf build` (RUN, bash 5.x: the rm
+      // ran, scratchpad/16f/drive-probe.out). Two grammars disagree and one
+      // hides a command: a tokenizer error (OUT_OF_SCOPE unjudged), never a
+      // silent NO_MATCH. Whitespace and separators after the backslash are
+      // deliberately NOT errors: they hide nothing from the drive-path
+      // reading (the same RUN), so a trailing `C:\dir\ && ...` stays a
+      // DESTRUCTION with its real path.
+      // The set is every character sequence that OPENS a quoted run right after the backslash: `'`, `"` and `$'` (16f bounce H1: the
+      // ANSI-C opener; bash reads the backslash as escaping the `$`, so its inner backslash-quote CLOSES a plain single-quoted run
+      // where this tokenizer's ANSI-C run takes it as an escape). MEASURED SAFE, left literal: `$"`, a backtick, `\\`, `$` + non-quote.
+      if (ch === '\\' && isWindowsDrivePath && (input[i + 1] === "'" || input[i + 1] === '"' || (input[i + 1] === '$' && input[i + 2] === "'"))) {
+        errors.push('a backslash before a quote in a Windows drive path is read differently by bash and cmd.exe');
+        i = n; brokeOnError = true; break;
       }
       if (ch === '\\' && !isWindowsDrivePath) {
         if (input[i + 1] === '\n') { i += 2; continue; }
@@ -418,6 +524,22 @@ export function tokenize(input) {
     }
   }
 
+  if (pendingHeredocs.length > 0) errors.push('unterminated heredoc');
+  // CG-14 (17c, 9a-F9 widened; the CG-13 rule for every word): MSYS bash deletes every CR before it tokenizes and GNU bash keeps it as an
+  // ordinary character, so a CR inside or beside a word hides a verb on one of them (`r<CR>m`, `rm<CR>`, a CR after `;`, in a quoted
+  // verb, after a backslash-quote). A CR outside a heredoc body that is not directly before a newline, and a backslash directly before a
+  // CR (MSYS joins the line), is the dialect error: unjudged, never a verdict. A CR directly before a newline is the line end on MSYS and
+  // the last character of the word on GNU: the word keeps it, and a target ending in it is reported twice by parseCommand.
+  // CITED SOURCE: RAN on MSYS bash 5.3.15 (scratchpad/16f/rv-re4a.out, rv-re4b.out); GNU bash READ (bash manual 3.1.2.1) and RUN by the
+  // GNU leg of parser.test.mjs Groups 117 and 118 wherever CI offers a GNU bash.
+  let crPos = input.indexOf('\r');
+  let bodyIdx = 0;
+  while (crPos !== -1) {
+    while (bodyIdx < bodyRanges.length && bodyRanges[bodyIdx][1] <= crPos) bodyIdx++;
+    const inBody = bodyIdx < bodyRanges.length && crPos >= bodyRanges[bodyIdx][0];
+    if (!inBody && (input[crPos + 1] !== '\n' || input[crPos - 1] === '\\')) { errors.push(CR_ERROR); break; }
+    crPos = input.indexOf('\r', crPos + 1);
+  }
   return { tokens, errors };
 }
 

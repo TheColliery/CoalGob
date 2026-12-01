@@ -4,6 +4,65 @@ All notable changes to CoalGob are documented here. Format follows [Keep a Chang
 
 ## [Unreleased]
 
+### Changed
+
+- The command classifier's work is bounded by the length of the command it reads for the shapes SECURITY.md names under Structural Safety. An `mv` whose destination set would expand past the larger of eight times the total length of its arguments, flags included, and 65,536 characters returns `OUT_OF_SCOPE` with `kind: unjudged` instead of one `DESTRUCTION` per source; a long run of unrecognised words after a prefix is read with work linear in its length; a chain of `for x do` links searches each `do` from the next word, so its work is linear in the chain's length. A long run of names the classifier inspects but does not route, behind a prefix, still costs work that grows faster than the command's length; its verdict is unchanged, and SECURITY.md names it. Every other verdict is unchanged (`scripts/lib/parser.test.mjs`: `bounds the mv destination set to the command length, admitting the excess as unjudged`, `parses a long run of unrecognised words with secondary-walk work linear in its length`, and `the for-do lookahead inspects each word a bounded number of times, so its work is linear in a chain of for x do`).
+
+## [0.1.0-beta.4] - 2026-10-17
+
+A carriage return can no longer hide a destroyer verb
+
+### Fixed
+
+- A carriage return outside a heredoc body that is not at a line end, and a backslash directly before a carriage return, is now an unjudged tokenizer error (`OUT_OF_SCOPE`) instead of a silent `NO_MATCH`: a bash that deletes every carriage return (MSYS bash) joins `r<CR>m -rf build` into `rm -rf build`, while a bash that keeps it (GNU bash) does not, so no single verdict is right. This is the general rule behind the carriage-return case in the `$` run named under `0.1.0-beta.3`, which stays true as a special case. A destroyer target that ends in a carriage return before the newline (`rm -rf build<CR><NL>`) is reported twice, with and without the carriage return, so each dialect finds the path it removes; a heredoc terminator line that matches the delimiter only once a trailing carriage return is ignored is an unjudged error too.
+
+### Changed
+
+- `.github/workflows/front-door-links.yml` re-copied by blob `f0cc9ec0` from the `.github` canon at `7794678` (the job is renamed `front-door-links`), no shipped behaviour change.
+- Tooling and CI follow the `.github` canon at `bea2b3d`, no shipped behaviour change. Re-copied by blob from the overlay: `scripts/lib/wave-run.mjs` `b60827c6`, `scripts/lib/wave-run.test.mjs` `bccbaa58`, `scripts/verify-release-shape.mjs` `270e43d1`, `scripts/verify-release-shape.test.mjs` `7c2b35c4` and `scripts/release-notes.test.mjs` `f9dde432`; `scripts/lib/machine-reading.mjs` `5f861a34`, `scripts/lib/git-env-census.mjs` `82f20dac`, `scripts/lib/git-env-census.test.mjs` `c6b301cd` and `scripts/lib/git-env-census.vectors.mjs` `6dc3ad82` already equal the canon. Action pins moved to the canon's: `actions/setup-node` `949feb2413d6458794dcd2491c4babbbce0c15c1` (v7.1.0) in `ci.yml`, `coverage.yml` and `create-release.yml`, and `github/codeql-action` `24c54180a607b1449ed407dd24f251e4e9147c8d` (v4) in `codeql.yml` and `scorecard.yml`; `NOTICE` joins `scorecard.yml`'s `paths-ignore`.
+- `NOTICE` takes the canon template's wording (`CoalGob`, `Copyright 2026 HetCreep`, the TheColliery series line, "licensed under Apache-2.0"); the Origin line and the Apache-2.0 section 4(d) sentence are gone.
+- The README gains a CodeRabbit pull-request reviews badge.
+
+## [0.1.0-beta.3] - 2026-10-16
+
+Seven classifier misses closed; front-door link check
+
+### Fixed
+
+- The command classifier no longer misses five forms (all five tests are pinned in `scripts/lib/parser.test.mjs`): `env -S` / `--split-string` in every spelling is now reported `OUT_OF_SCOPE` (kind `declared`, like `sh -c`) instead of `NO_MATCH`; `mv --backup=none` (and `off` and their unambiguous prefixes) is now `DESTRUCTION`, because no backup is made; `truncate` with a reference file (`-r` / `--reference`) is now `DESTRUCTION` for a relative size, because the grow-only exemption no longer applies; a heredoc on the operator line is read the way bash reads it (each delimiter queued, the rest of the line parsed as ordinary shell, bodies read in order, and the delimiter itself read with bash quote removal: `$'...'`, `$"..."`, and backslash escapes inside double quotes), so a command on the same line is classified and a delimiter is no longer reported as a path; and a backslash before `'`, `"` or `$'` inside a drive-letter path is now an unjudged tokenizer error instead of a silent `NO_MATCH`. A bare `mv -b a b` stays exempt, because the real `VERSION_CONTROL` environment is invisible to the classifier.
+- Two more forms are closed the same way: an even run of `$` before a quote (the shell's PID parameter `$$`) is no longer read as an ANSI-C quote opener, so a command after it is classified instead of silently missed, including when a backslash-newline (a line continuation) is joined into the run first; a heredoc delimiter follows the same rule. A carriage return inside that `$` run, which MSYS bash (it deletes every CR) and GNU bash (it keeps the CR as an ordinary character) read differently, is now an unjudged tokenizer error, never a verdict.
+
+### Changed
+
+- A front-door link check, taken from the `.github` canon at `bea2b3d`: `.github/workflows/front-door-links.yml` `7c582bd7`, `scripts/front-door-links.mjs` `3793a056`, `scripts/lib/front-door-links.mjs` `7df59db6` and its test `scripts/front-door-links.test.mjs` `3cff2b30`, listed in the `scripts/test.mjs` roster. It fetches every http(s) link of the front-door documents; no shipped behaviour change.
+- Release tooling and a test follow the `.github` canon at `b4cf4ab` (the release scripts and their tests, the release workflow, and the secret-gate test). No shipped behaviour change.
+- Tooling and tests re-synced by blob id, no shipped behaviour change: the secret scanner (`scripts/lib/secret-scan.mjs`, `270a21a2`) and its test (`scripts/secret-scan.test.mjs`, `a0319dcd`) from the house source (Bankfire `bd328f2`); from the `.github` canon, the secret gate (`856956a1`), its test (`71452210`) and `scripts/release-notes.test.mjs` (`7e779ef8`) at `d31a091`, the release overlay (`scripts/release-notes.mjs` `f8d998d8`, `scripts/lib/release-shape.mjs` `bfb29332` and its test `771a7e60`) and the git hooks at `690c2de`. This releases the hold on `scripts/release-notes.test.mjs`, now the canon's `7e779ef8`. The hooks keep the one named divergence listed under "Deliberately absent" below (the guarded `scripts/verify.mjs` line).
+- Tooling and tests follow the `.github` canon at `aea4db7`, no shipped behaviour change. Overlay re-copied by blob id: `scripts/verify-release-shape.test.mjs` `fa8a730d`, `.github/workflows/create-release.yml` `d0859f1d` (a comment-only change), `scripts/secret-gate.test.mjs` `2f066650`, and the hooks `.githooks/pre-commit` and `.githooks/pre-push` `170996cb` (canon `1979bcaf` plus the one named hunk, the `scripts/verify.mjs` guard). The git-spawn census is adopted: `scripts/lib/git-env-census.mjs` `13f8d95c`, `scripts/lib/git-env-census.test.mjs` `972d9ca8`, `scripts/lib/git-env-census.vectors.mjs` `8147dd7a`, with the room test `scripts/git-spawn-census.test.mjs` pinning `scripts/secret-gate.mjs` `856956a1` (the scanner test needs no pin: it reads clean). `scripts/test.mjs` runs the suite through `scripts/lib/wave-run.mjs` `3119cb7d` (with `scripts/lib/stdout-sync.mjs` `27bd81af` and `scripts/lib/machine-reading.mjs` `1c550b66`), passing `--heap-mb 2048`, `--file-timeout-ms 60000`, `--file-clock-ms 180000` and `--deadline-ms 600000`, and judges each file by its TAP: a vacuous file is red. `scripts/lib/wave-run.test.mjs` `fd578cfd` is one more file of the enumerated roster. The room test is `scripts/lib/test-runner.test.mjs`; `scripts/lib/test-spawn.mjs` and its test are removed.
+- A comment in `scripts/lib/tokenizer.mjs` now says what the code does with `parenDepth` and the separators; no behaviour change.
+- Files re-copied from the `.github` canon at `fd40327` (it holds `machine-reading.mjs`, `wave-run.test.mjs` and `git-env-census.mjs` identically to `9456288`), no shipped behaviour change: `scripts/lib/machine-reading.mjs` `5f861a34`, `scripts/lib/wave-run.test.mjs` `2a686319`, `scripts/lib/git-env-census.mjs` `82f20dac`, `scripts/lib/git-env-census.test.mjs` `c6b301cd`, `scripts/lib/git-env-census.vectors.mjs` `6dc3ad82` and `scripts/secret-gate.test.mjs` `b2801af6`, replacing the ids the `aea4db7` entry above names. Workflows follow the same canon: `.github/workflows/dependabot-auto-merge.yml` `50c6f8bc` by blob (auto-merge is a patch-or-minor allowlist, the PR URL rides an env variable, job clock); `.github/workflows/codeql.yml` and `.github/workflows/coverage.yml` hunk by hunk (job clocks, `persist-credentials: false`, coverage's reworded gate comment). They stay different from the canon in two ways: `codeql.yml` keeps its named no-`paths-ignore` divergence, and the `github/codeql-action` and `actions/upload-code-coverage` pins stay at the room's Dependabot-moved versions, newer than the canon's (a whole-blob copy would revert two Dependabot bumps).
+
+## [0.1.0-beta.2] - 2026-10-02
+
+The commit and push gate now scans for secrets, releases are posted by one workflow, and two silent misses in the command classifier are fixed in the forms the suite pins.
+
+**Pre-release.** The shipped surface is unchanged in kind: the command-classifier engine (parser and tokenizer) and its test suite, with no hook, skill, command, or interception surface yet. The canonical version is `.claude-plugin/plugin.json`. A beta tag gets no Release of its own; the repository's one pre-release Release is the launch-form Release of `0.1.0-beta.1`.
+
+### Added
+
+- A local git gate for the contributor's machine: `.githooks/pre-commit` and `.githooks/pre-push` (identical bytes) run the house secret scan (`scripts/secret-gate.mjs` over `scripts/lib/secret-scan.mjs`, with their tests), then the suite. Pre-commit scans the staged tree; pre-push also scans every commit message, tag message and added line in the pushed range. It is enabled once per clone with `git config core.hooksPath .githooks`. `f3f3f90`
+- The release workflow `.github/workflows/create-release.yml` is the sole creator of GitHub Releases, with `scripts/release-notes.mjs`, `scripts/verify-release-shape.mjs`, `scripts/lib/release-shape.mjs` and their tests. It derives the Release title and body from this file, and a pre-release tag push posts nothing. `cf39793`
+- `.gitbook.yaml` and `SUMMARY.md` for the docs site, publishing `README.md` and `CHANGELOG.md` only.
+
+### Changed
+
+- The suite grows from 354 to 445 tests (the secret scan, the release scripts, and the classifier tests below).
+- The README's "Known ceiling" counts are re-derived from the internal census; the detail still publishes when the open root causes close.
+- `CONTRIBUTING.md` and `SECURITY.md` describe the gate and the scan.
+
+### Fixed
+
+- Two silent misses in the command classifier, found by reading a peer guard's fixes class by class: a command word preceded by an append-style or subscripted assignment now classifies, and a PowerShell `foreach` statement's body is now reached in the forms the suite pins (reported `OUT_OF_SCOPE`). Pins are added for classes that already held. `df6a581`
+
 ## [0.1.0-beta.1] - 2026-09-21
 
 **Pre-release — the first public release.** What ships is the command-classifier engine (parser and
@@ -120,22 +179,22 @@ real delete. `ad57e4c` closed a module-header sink list naming six entries after
 added five more. Standing rule from here: a comment or header describing coverage is updated in the
 SAME commit that changes the coverage, never after.
 
-**Deliberately absent, each owed at a stated trigger (as of this release):**
+**Deliberately absent, each owed at a stated trigger (as of 0.1.0-beta.4):**
 
-- `hooks/`, `skills/`, `agents/`, `commands/`, interception code, `scripts/build-plugin.mjs`,
-  `scripts/verify.mjs` — no hook, skill, or plugin surface exists yet; owed once the interception
+- `hooks/`, `skills/`, `agents/`, `commands/`, interception code, `scripts/build-plugin.mjs` — no hook, skill, or plugin surface exists yet; owed once the interception
   mechanism (emitter + hook wiring) is built. (`scripts/lib/parser.mjs` + `scripts/test.mjs` are no
   longer on this list — they exist as of this entry.)
 - `plugin/` dist, `.claude-plugin/marketplace.json` — no source to build, and a manifest whose only
   load-bearing field (`plugins[0].source`) points at a dist that does not exist ships a lie; owed
   together, with the first build.
 - `platform-configs/` — no hook reads config yet; owed with the first hook.
-- `.githooks/` — `.gitattributes`' LF rule anticipates this dir (matches CoalMine's shape, not
-  CoalBoard's, per `0c00c0f` — "one flock, one color" costs less than a hand-trimmed variant) but it
-  is inert until the dir exists; owed at the unit that adds `scripts/verify.mjs` — the public-doc SSoT
-  sync gate (blueprint §13) needs a gate script to run and a stable §1 to check against, and neither
-  exists yet (this unit's own parser churned §1's identity sentence twice). The CI workflow's verify
-  step skips cleanly until `scripts/verify.mjs` exists.
+- `scripts/verify.mjs` and the public-doc SSoT sync gate (blueprint §13) — the `.githooks/` pair now exists
+  (it runs the secret gate and the suite), but its verify line is guarded: it runs `scripts/verify.mjs` only
+  when that file exists, a named divergence from the canon hook, which runs it unconditionally. Owed back to the
+  canon line at the unit that adds `scripts/verify.mjs`; the sync gate needs a gate script to run and a stable
+  §1 to check against, and neither exists yet. The CI workflow's verify step skips cleanly until then.
+- `.github/workflows/codeql.yml` carries no `paths-ignore` (a named divergence from the canon, kept so a docs-only PR does not leave the required `analyze` check pending), and `codeql-action` and `upload-code-coverage` stay at the Dependabot-moved pins, newer than the canon's; each is owed back to the canon line when the canon refreshes its pins or drops its own `paths-ignore`.
 
 No longer absent: `.github/` and `SECURITY.md` / `PRIVACY.md` / `CONTRIBUTING.md` were both owed at first
-push; that trigger fired with this release and they are listed under Added above.
+push; that trigger fired with 0.1.0-beta.1 and they are listed under its Added above. `.githooks/` was owed
+at the unit that adds `scripts/verify.mjs`; it landed earlier, with the secret gate, in 0.1.0-beta.2.

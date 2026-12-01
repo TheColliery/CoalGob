@@ -136,7 +136,18 @@ const PREFIX_VERBS = new Set([
 //   from silent NO_MATCH), a declared residual gap, not a silent one.
 const SHELL_KEYWORDS = new Set(['do', 'then', 'else', 'elif', '!', 'if', 'while', 'until', 'coproc']);
 const TIMEOUT_VERB = 'timeout';
-const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// CITED SOURCE: RUN live on this host's bash 5.3.15 (CWK-177; harmless
+// commands only). An assignment word before a command is `NAME=value`,
+// `NAME+=value` (append) or `NAME[sub]=value`: `FOO=a; FOO+=b printenv FOO`
+// prints `FOO=ab`, and `FOO+=1 true` and `a[0]=1 true` both run `true`
+// (exit 0); the control `FOO-x=1 true` is `command not found`, i.e. a word
+// that is not an assignment is the command NAME. The source answers "is
+// this word an assignment prefix"; judgment still enters at the subscript:
+// `[^\]]*` accepts any subscript text without modelling bash's own
+// arithmetic-subscript grammar, which only widens WHICH words are skipped
+// as prefix (never what is reported), and the walk still classifies the
+// real verb behind them.
+const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
 const DURATION_RE = /^[\d.]+[smhd]?$/;
 // Genuinely raw-binary executable extensions ONLY - stripping these is a
 // real precision gain (`rm.exe` really is the same program as `rm`,
@@ -281,6 +292,57 @@ function skipEnvFlags(words, startIdx) {
     break;
   }
   return i;
+}
+
+// Census row CG-6 (16f, Group 108): `env -S`/`--split-string` hands env a
+// STRING that env splits and RUNS as the command, so the string is a
+// command line this stateless parser does not read - the same class as
+// `sh -c`, answered the same way (OUT_OF_SCOPE, kind `declared`) instead
+// of the silent NO_MATCH skipEnvFlags gave it by skipping the flag with
+// its value. CITED SOURCE, `env --help` of GNU coreutils 8.32, RUN live,
+// and every spelling below RUN with `echo` as the string:
+//   short: `-S str`, `-Sstr`, and any cluster read left to right that
+//   reaches `S` before a value-taking letter (`-iS`, `-vS`, `-iSstr`);
+//   `-uS` / `-CS` are `-u` / `-C` with the VALUE `S`, not -S.
+//   long: `--split-string str`, `--split-string=str` and every
+//   unambiguous getopt_long prefix (`--s` ... `--split`), judged against
+//   this full long-option list from the same `--help`. `-a/--argv0` is
+//   not in 8.32 and is not modelled: on a newer env `-aS x` is
+//   over-admitted, the safe direction. Scans only env's own flag region
+//   (it ends at `--` or the first non-flag word, as env's getopt does).
+const ENV_ALL_LONG_OPTIONS = [
+  '--ignore-environment', '--null', '--unset', '--chdir', '--split-string', '--block-signal',
+  '--default-signal', '--ignore-signal', '--list-signal-handling', '--debug', '--help', '--version',
+];
+
+// One env flag word -> { split, takesNext }: does it spell -S, and does it
+// leave its value to the NEXT word (so that word is not env's COMMAND).
+function classifyEnvFlag(w) {
+  if (w.startsWith('--')) {
+    const name = w.split('=')[0];
+    if (isLongOptionMatch(name, '--split-string', ENV_ALL_LONG_OPTIONS)) return { split: true, takesNext: false };
+    const takesNext = !w.includes('=')
+      && (isLongOptionMatch(name, '--unset', ENV_ALL_LONG_OPTIONS) || isLongOptionMatch(name, '--chdir', ENV_ALL_LONG_OPTIONS));
+    return { split: false, takesNext };
+  }
+  for (let k = 1; k < w.length; k++) {
+    const ch = w[k];
+    if (ch === 'S') return { split: true, takesNext: false };
+    if (ch === 'u' || ch === 'C') return { split: false, takesNext: k === w.length - 1 };
+  }
+  return { split: false, takesNext: false };
+}
+
+function envFlagsHaveSplitString(words, startIdx) {
+  let i = startIdx;
+  while (i < words.length) {
+    const w = words[i].value;
+    if (w === '--' || !isFlagShaped(w)) return false;
+    const { split, takesNext } = classifyEnvFlag(w);
+    if (split) return true;
+    i += takesNext ? 2 : 1;
+  }
+  return false;
 }
 
 // stdbuf's own value-taking flags, CITED SOURCE `stdbuf --help`, RUN live
@@ -476,6 +538,23 @@ function classifyRedirectOp(op) {
 
 // --- verb resolution (ruling: the verb can be prefixed) ---------------------
 
+// CITED SOURCE: RUN live on this host's Windows PowerShell 5.1.26100.9549
+// (CWK-177; harmless bodies only). The `foreach` STATEMENT takes a
+// parenthesised head (`foreach ($i in 1..2) { $i }`); `foreach { 1 }` at the
+// start of a statement is a parse error (the head is mandatory there); and
+// `foreach` with braces directly, after a pipe, is the alias of
+// ForEach-Object (`Get-Alias foreach` -> ForEach-Object). The source answers
+// "is this `foreach` the statement keyword or the cmdlet alias"; the
+// parenthesised head is the discriminator: that form is the statement
+// keyword, a different construct from the cmdlet. Judgment still enters at
+// the glued spelling `foreach(`, accepted because PowerShell allows no
+// space before the head.
+function isPsForeachStatement(words, idx) {
+  const w = words[idx].value.toLowerCase();
+  if (w.startsWith('foreach(')) return true;
+  return w === 'foreach' && idx + 1 < words.length && words[idx + 1].value.startsWith('(');
+}
+
 // Consumes ONLY the recognized prefix chain (leading assignments, then a
 // run of PREFIX_VERBS/timeout) and stops - it never tries to classify what
 // comes after. What comes after (flags, more assignments, the real verb)
@@ -492,6 +571,7 @@ function resolveVerb(words) {
   while (idx < words.length && ASSIGNMENT_RE.test(words[idx].value)) idx++;
   let consumedPrefix = idx > 0;
   let lastPrefixVerb = null;
+  let envSplitString = false;
   while (idx < words.length) {
     // Normalized the SAME way `verbAt` already normalizes every
     // CANDIDATE verb (basenameOf + stripExeExtension) - a path-
@@ -524,6 +604,7 @@ function resolveVerb(words) {
       // a prefix's own flag (`env -i ...`, `sudo -u root ...`) sitting
       // between it and a FURTHER chained prefix verb broke the chain
       // before this loop ever got a chance to see the next prefix.
+      if (wLower === 'env' && envFlagsHaveSplitString(words, idx)) envSplitString = true;
       const skipper = PREFIX_FLAG_SKIPPERS[wLower];
       if (skipper) idx = skipper(words, idx);
       continue;
@@ -553,6 +634,14 @@ function resolveVerb(words) {
       consumedPrefix = true;
       continue;
     }
+    // CWK-177: the PowerShell `foreach` STATEMENT is a keyword like `if`
+    // (see isPsForeachStatement for the source), so it is skipped the same
+    // way and a listed verb in its body is reached by the generic walk.
+    if (!words[idx].quoted && isPsForeachStatement(words, idx)) {
+      idx++;
+      consumedPrefix = true;
+      continue;
+    }
     if (wLower === 'for') {
       // bash's C-style for-loop may omit the `;` before `do` (AXIS 5,
       // structural context / separator-elision - CITED, verified live
@@ -569,7 +658,12 @@ function resolveVerb(words) {
       // canonical form already works via ordinary segmentation - the
       // `;` there is a real separator, so `do` starts its OWN segment
       // and never reaches this branch at all).
-      const doIdx = words.findIndex((w, i) => i > idx && !w.quoted && w.value.toLowerCase() === 'do');
+      // The scan starts after `for`: from word 0 it rescanned every consumed word, quadratic over a chain (CG-17).
+      let doIdx = -1;
+      for (let i = idx + 1; i < words.length; i++) {
+        work.forLookaheadWords++;
+        if (!words[i].quoted && words[i].value.toLowerCase() === 'do') { doIdx = i; break; }
+      }
       if (doIdx !== -1) {
         idx = doIdx + 1;
         consumedPrefix = true;
@@ -579,8 +673,9 @@ function resolveVerb(words) {
     }
     break;
   }
-  if (idx >= words.length) return null;
-  return { index: idx, consumedPrefix, lastPrefixVerb };
+  // `exhausted`: the prefix chain consumed every word (`exec` with nothing after it).
+  if (idx >= words.length) return { index: words.length, consumedPrefix, lastPrefixVerb, envSplitString, exhausted: true };
+  return { index: idx, consumedPrefix, lastPrefixVerb, envSplitString, exhausted: false };
 }
 
 // GNU getopt_long resolves any UNAMBIGUOUS PREFIX of a long option as
@@ -678,6 +773,64 @@ function isMvBackupFlag(v) {
   return isLongOptionMatch(splitLongOption(v).name, '--backup', MV_LONG_OPTIONS);
 }
 
+// Census row CG-7 (16f, Group 109): `--backup[=CONTROL]` backs the
+// destination up only for a CONTROL that makes a backup. GNU
+// `xget_version` resolves the value with argmatch: an exact name wins,
+// else an unambiguous PREFIX, where several names of the SAME type are not
+// ambiguous. CITED SOURCE: the backup-type table of GNU coreutils 8.32
+// (`mv --help`: "none, off  never make backups; numbered, t; existing,
+// nil; simple, never"), every value RUN live (scratchpad/16f/mv-probe.out):
+// `no` `non` `o` `of` make NO backup, `n` is ambiguous (mv refuses,
+// rc 1), `ne` is `never`, `nu` is `numbered`, case matters, an unknown
+// value is refused. Returns 'none' | 'backup' | 'invalid'.
+const MV_BACKUP_CONTROLS = [
+  ['none', 'none'], ['off', 'none'], ['simple', 'simple'], ['never', 'simple'],
+  ['existing', 'existing'], ['nil', 'existing'], ['numbered', 'numbered'], ['t', 'numbered'],
+];
+function mvControlType(value) {
+  const exact = MV_BACKUP_CONTROLS.find(([name]) => name === value);
+  if (exact) return exact[1] === 'none' ? 'none' : 'backup';
+  const types = new Set(MV_BACKUP_CONTROLS.filter(([name]) => name.startsWith(value)).map(([, type]) => type));
+  if (types.size !== 1) return 'invalid';
+  return types.has('none') ? 'none' : 'backup';
+}
+
+// The CONTROL in force: the LAST `--backup=VALUE` before `--` (GNU keeps
+// the last optarg; a bare `-b` / `--backup` sets none and never resets
+// it - RUN: `--backup=none -b` is none), else the inline
+// `VERSION_CONTROL=` assignment of the command's own prefix (passed in),
+// else UNKNOWN: the real environment is invisible to a stateless parser,
+// so the answer is "backs up" (STATED LIMIT: `VERSION_CONTROL=none`
+// exported earlier makes a bare `mv -b a b` read exempt). An empty value
+// counts as none given (RUN: `--backup=` backed up). Only a CONTROL that
+// resolves to 'none' lets the move overwrite with no backup.
+function mvBackupWillBackUp(args, inlineVersionControl) {
+  let flagSeen = false;
+  let value;
+  for (const w of args) {
+    if (w.value === '--') break;
+    if (!isMvBackupFlag(w.value)) continue;
+    flagSeen = true;
+    const { name, flagValue } = splitLongOption(w.value);
+    if (w.value.startsWith('--') && isLongOptionMatch(name, '--backup', MV_LONG_OPTIONS) && flagValue) value = flagValue;
+  }
+  if (!flagSeen) return false;
+  const control = value || inlineVersionControl;
+  if (!control) return true;
+  return mvControlType(control) !== 'none';
+}
+
+// The last `VERSION_CONTROL=value` among the words BEFORE the verb (its
+// own prefix: leading assignments, or the ones an `env` carries).
+function inlineVersionControlOf(words, verbIdx) {
+  let value;
+  for (let i = 0; i < verbIdx; i++) {
+    const m = /^VERSION_CONTROL=(.*)$/s.exec(words[i].value);
+    if (m) value = m[1];
+  }
+  return value;
+}
+
 // mv's DESTINATION-selection option, CITED SOURCE `mv --help` RUN live:
 // "-t, --target-directory=DIRECTORY move all SOURCE arguments into
 // DIRECTORY" - short form, `=`-joined long form, and space-separated
@@ -730,6 +883,38 @@ function mvSuffixSkipIdx(args) {
   return -1;
 }
 
+// Work bound for mv's destination join (29a). Each finding's target is
+// posix.join(dir, basename(source)), so one long directory repeated over many
+// sources expands to sources * dirLength characters. The budget is the
+// command's own operand length times this factor: a realistic `mv -t DIR a b`
+// sits far inside it, and a destination set past it is admitted as unjudged
+// rather than expanded. Eight, because the operands already carry the
+// directory and each source once, so eight times that covers a handful of
+// sources under one directory and still caps the expansion at a fixed
+// multiple of the input.
+const MV_DESTINATION_BUDGET_FACTOR = 8;
+
+// Floor on that budget, in destination characters (29a bounce 1, the head's
+// ruling). 64 KiB of destination text costs nothing to build, and it keeps
+// realistic batches exact (hundreds of files into a long absolute path). Above
+// the floor the bound stays linear: the output is at most the floor plus the
+// factor times the input.
+const MV_DESTINATION_BUDGET_FLOOR = 65536;
+
+// Characters the destination join would produce for these sources, summed
+// without building any joined string (only each basename's length is read).
+function mvDestinationChars(directory, sources) {
+  let total = 0;
+  for (const source of sources) total += directory.length + posix.basename(source).length + 1;
+  return total;
+}
+
+function mvDestinationBudget(args) {
+  let inputChars = 0;
+  for (const w of args) inputChars += w.value.length;
+  return Math.max(MV_DESTINATION_BUDGET_FACTOR * inputChars, MV_DESTINATION_BUDGET_FLOOR);
+}
+
 // ponytail: 62 lines at declaration (defence round 7, grown by W2's
 // target-directory recognition + --backup exemption) - over the 50-line
 // function-length signal. The target-directory branch and the backup
@@ -739,7 +924,7 @@ function mvSuffixSkipIdx(args) {
 // mv's own decision and the other half back, for no cohesion gain.
 // Extraction, if ever warranted, rides the same future unit as the file-
 // header's own deferred split - not done piecemeal here.
-function analyzeMv(args) {
+function analyzeMv(args, inlineVersionControl) {
   // A bare invocation (no operands at all) touches nothing - the same
   // "no positional argument" exemption class analyzeDestructionVerb
   // already grants rm/truncate/del, applied here for mv's own missing-
@@ -752,7 +937,7 @@ function analyzeMv(args) {
   if (args.length === 0 || args.some((w) => isNoOpFlag('mv', w.value))) {
     return { verdict: 'NO_MATCH' };
   }
-  if (args.some((w) => isMvBackupFlag(w.value))) {
+  if (mvBackupWillBackUp(args, inlineVersionControl)) {
     return { verdict: 'NO_MATCH' };
   }
   if (lastMvOverride(args) === 'n') {
@@ -779,6 +964,9 @@ function analyzeMv(args) {
   if (targetDirectory) {
     if (positional.length === 0 || targetDirectory.dir === undefined) {
       return { verdict: 'OUT_OF_SCOPE', reason: 'mv argument shape not recognized', kind: KIND_UNJUDGED };
+    }
+    if (mvDestinationChars(targetDirectory.dir, positional) > mvDestinationBudget(args)) {
+      return { verdict: 'OUT_OF_SCOPE', reason: 'mv destination set exceeds the command length budget', kind: KIND_UNJUDGED };
     }
     // Every SOURCE moves into DIRECTORY (pure string join, no filesystem
     // access - ruling 3 holds) - not the directory itself, which must
@@ -821,6 +1009,9 @@ function analyzeMv(args) {
     // do not re-raise without a THIRD site forcing the question.
     const directory = positional[positional.length - 1];
     const sources = positional.slice(0, -1);
+    if (mvDestinationChars(directory, sources) > mvDestinationBudget(args)) {
+      return { verdict: 'OUT_OF_SCOPE', reason: 'mv destination set exceeds the command length budget', kind: KIND_UNJUDGED };
+    }
     return {
       verdict: 'DESTRUCTION',
       findings: sources.map((source) => ({
@@ -1094,9 +1285,12 @@ function truncateGrowSize(args) {
       // joined or space-separated) is the SAME flag - `isLongOptionMatch`
       // covers the exact spelling too, replacing the two literal checks
       // this used to need. `--reference`'s own value is DELIBERATELY not
-      // recognized here - it is a different flag serving a different
-      // purpose (Set Z1+Z6: skip its value so it is never miscounted as
-      // a target) and never feeds the grow-only SAFETY check.
+      // recognized HERE - this returns the SIZE operand only (Set Z1+Z6:
+      // the reference value is skipped so it is never miscounted as a
+      // target). The reference still decides the grow-only SAFETY check:
+      // truncateHasReference, tested by the caller, withdraws the
+      // exemption, because a relative size is taken against the
+      // reference file (CG-8; this comment said the opposite until 16f).
       const { name, flagValue } = splitLongOption(w);
       if (isLongOptionMatch(name, '--size', TRUNCATE_LONG_OPTIONS)) {
         size = flagValue !== undefined ? flagValue : args[i + 1]?.value;
@@ -1106,10 +1300,32 @@ function truncateGrowSize(args) {
     const cluster = truncateClusterFlag(w);
     if (cluster && cluster.flag === 's') { size = cluster.value !== undefined ? cluster.value : args[i + 1]?.value; continue; }
     // cluster.flag === 'r': this token belongs entirely to -r/--reference
-    // (it claimed the rest first) - never feeds the grow-only check, same
-    // boundary the long-option branch above already states for --reference.
+    // (it claimed the rest first) - it is no SIZE operand; the caller's
+    // truncateHasReference sees it and withdraws the grow-only exemption.
   }
   return size;
+}
+
+// Census row CG-8 (16f, Group 110): is a REFERENCE file named before `--`?
+// With one, truncate takes a relative SIZE (`+`, `>`, `%`, `-`, ...)
+// against the REFERENCE file's size, not the target's, so a "grow-only"
+// modifier can shrink the target (RUN live, GNU coreutils 8.32:
+// `truncate -r small.txt -s +0 big.txt` cut a 1000-byte file to the 4 bytes
+// of small.txt). Spellings: `-r` (separate or joined value, alone or in a
+// cluster - the cluster scan stops at the first value-taking letter, so the
+// letter is a reference only when it is reached first), `--reference` and
+// every unambiguous prefix, joined or separate.
+function truncateHasReference(args) {
+  for (const a of args) {
+    const w = a.value;
+    if (w === '--') return false;
+    if (w.startsWith('--')) {
+      if (isLongOptionMatch(splitLongOption(w).name, '--reference', TRUNCATE_LONG_OPTIONS)) return true;
+      continue;
+    }
+    if (truncateClusterFlag(w)?.flag === 'r') return true;
+  }
+  return false;
 }
 
 // cmd.exe builtins sharing one grammar: `/`-prefixed switches. CITED
@@ -1267,10 +1483,12 @@ function analyzeDestructionVerb(verbLower, args, precededByPipe) {
   }
   if (verbLower === 'truncate') {
     const sizeValue = truncateGrowSize(args);
-    if (sizeValue && TRUNCATE_GROW_ONLY_PREFIXES.has(sizeValue[0])) {
+    if (sizeValue && TRUNCATE_GROW_ONLY_PREFIXES.has(sizeValue[0]) && !truncateHasReference(args)) {
       // A grow-only modifier (-s/--size, joined or separated) can never
       // shrink the file, regardless of its current size - the class of
-      // truncate shapes provably safe without a runtime stat.
+      // truncate shapes provably safe without a runtime stat. NOT with a
+      // reference file (CG-8): the modifier is then relative to the
+      // reference's size, so it can shrink the target.
       return { verdict: 'NO_MATCH' };
     }
   }
@@ -1323,7 +1541,7 @@ function unjudgedConstruct(heredoc, fdOutOfScope) {
 // function-length signal, grown by F/L/S2's OUT_OF_SCOPE-admission
 // additions. Same deferral as the file-header declaration - a lookup-
 // table extraction is future work, not this round's.
-function classifyVerb(verb, verbLower, args, heredoc, fdOutOfScope, precededByPipe) {
+function classifyVerb(verb, verbLower, args, heredoc, fdOutOfScope, precededByPipe, inlineVersionControl) {
   if (DESTRUCTION_VERBS.has(verbLower)) {
     const result = analyzeDestructionVerb(verbLower, args, precededByPipe);
     // A NO_MATCH exemption (--help, an explicit grow) must not silently
@@ -1334,7 +1552,7 @@ function classifyVerb(verb, verbLower, args, heredoc, fdOutOfScope, precededByPi
   }
 
   if (verbLower === 'mv') {
-    const result = analyzeMv(args);
+    const result = analyzeMv(args, inlineVersionControl);
     if (result.verdict !== 'NO_MATCH') return result;
     return unjudgedConstruct(heredoc, fdOutOfScope) || result;
   }
@@ -1501,6 +1719,17 @@ function verbAt(words, idx) {
   return { base, baseLower: VERB_ALIASES[stripped] || stripped };
 }
 
+// Every verb name classifyVerb's branches key on (29a). A verb outside this set,
+// with no heredoc and no fd redirect, and no script extension, reaches the
+// final `return { verdict: 'NO_MATCH' }` of classifyVerb whatever its arguments
+// are. A superset is still exact: it only means some verbs are checked that
+// need not be.
+const VERBS_CLASSIFY_VERB_ADMITS = new Set([
+  ...DESTRUCTION_VERBS, 'mv', 'move-item', ...NAMED_DESTROYER_VERBS, 'case', 'cp', 'tee',
+  'clear-content', 'set-content', 'make', 'xargs', 'find', 'git', 'npx', 'cmd',
+  ...PKG_MANAGERS, ...POSIX_INTERPRETER_VERBS, ...WINDOWS_ONE_LINER_VERBS, ...WRAPPER_SCRIPT_VERBS,
+]);
+
 // Name-only check for a SECONDARY candidate, KEPT UNCHANGED (defence
 // round 10 tried replacing this outright with a classifyVerb-based
 // check and it regressed a room ruling - see secondaryCandidateVerdict's
@@ -1536,11 +1765,25 @@ function isSecondaryCandidateNamedVerb(words, idx) {
 // primary result already proves heredoc/fdOutOfScope were both falsy
 // for this segment; re-checking them for a secondary candidate can
 // never newly fire.
+// Test hook (29a bounce 1): words copied by the secondary walk, read by the tests only through the two exports below.
+const work = { secondaryWords: 0, forLookaheadWords: 0 };
+export function _workCountForTests(kind) { return work[kind]; }
+export function _resetWorkCountForTests() { work.secondaryWords = 0; work.forLookaheadWords = 0; }
+
 function secondaryCandidateVerdict(words, idx, heredoc, fdOutOfScope, precededByPipe) {
   if (isSecondaryCandidateNamedVerb(words, idx)) {
     return { verdict: 'OUT_OF_SCOPE', reason: 'a listed verb may be present past an unresolved prefix chain', kind: KIND_UNJUDGED };
   }
   const { base, baseLower } = verbAt(words, idx);
+  // Skip the copy of the rest of the words and the call for a candidate that
+  // cannot come back OUT_OF_SCOPE (29a). With no heredoc and no fd redirect,
+  // classifyVerb's only OUT_OF_SCOPE admissions key on the verb's own name or
+  // script extension; its argument reads sit inside those same branches. Every
+  // other verb falls through to NO_MATCH whatever its arguments are.
+  if (!heredoc && !fdOutOfScope && !VERBS_CLASSIFY_VERB_ADMITS.has(baseLower) && !SCRIPT_EXTENSION.test(base)) {
+    return null;
+  }
+  work.secondaryWords += words.length - idx - 1;
   const args = words.slice(idx + 1);
   const result = classifyVerb(base, baseLower, args, heredoc, fdOutOfScope, precededByPipe);
   return result.verdict === 'OUT_OF_SCOPE' ? result : null;
@@ -1558,7 +1801,14 @@ function analyzeSegment(tokens, precededByPipe) {
   for (let idx = 0; idx < tokens.length; idx++) {
     const t = tokens[idx];
     if (t.type === 'op') {
-      if (t.value === '<<' || t.value === '<<-' || t.value === '<<<') { heredoc = true; continue; }
+      if (t.value === '<<' || t.value === '<<-') {
+        // The delimiter word that follows is the heredoc's own, never an operand (CG-9).
+        heredoc = true;
+        const delimiter = tokens[idx + 1];
+        if (delimiter && delimiter.type === 'word') idx++;
+        continue;
+      }
+      if (t.value === '<<<') { heredoc = true; continue; }
       if (t.value === '<' || t.value === '<>') {
         // Consume the target the same way an output redirect does, so it
         // never becomes word 0 and displaces the real verb - but never push
@@ -1650,7 +1900,18 @@ function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe) {
   }
 
   const resolved = resolveVerb(words);
-  if (!resolved) {
+  const result = classifyResolved(words, resolved, heredoc, fdOutOfScope, precededByPipe);
+  // CG-6: an `env -S` string is a command line never read here, so a NO_MATCH
+  // is admitted as declared; a verdict already reached (a DESTRUCTION in
+  // COMMAND position, an OUT_OF_SCOPE) is never replaced - strictly additive.
+  if (resolved.envSplitString && result.verdict === 'NO_MATCH') {
+    return { verdict: 'OUT_OF_SCOPE', reason: 'env -S/--split-string runs a command string not inspected', kind: KIND_DECLARED };
+  }
+  return result;
+}
+
+function classifyResolved(words, resolved, heredoc, fdOutOfScope, precededByPipe) {
+  if (resolved.exhausted) {
     // The prefix chain consumed every word (`exec` with nothing after
     // it) - a PENDING unjudged admission (heredoc/fd-redirect) must
     // still surface here, the same way it does everywhere else in this
@@ -1689,7 +1950,7 @@ function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe) {
   const [primaryIdx, ...secondaryIdx] = candidates;
   const { base: primaryVerb, baseLower: primaryVerbLower } = verbAt(words, primaryIdx);
   const primaryArgs = words.slice(primaryIdx + 1);
-  const primaryResult = classifyVerb(primaryVerb, primaryVerbLower, primaryArgs, heredoc, fdOutOfScope, precededByPipe);
+  const primaryResult = classifyVerb(primaryVerb, primaryVerbLower, primaryArgs, heredoc, fdOutOfScope, precededByPipe, inlineVersionControlOf(words, primaryIdx));
   if (primaryResult.verdict !== 'NO_MATCH') return primaryResult;
 
   // The walk keeps looking rather than returning: a mis-identified
@@ -1727,6 +1988,15 @@ function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe) {
 // key - `reason`/`kind` instead (see the `kind` partition comment near
 // KIND_DECLARED above).
 
+// CG-14 (17c): a target ending in a CR came from a word that ends at a CR directly before a newline. GNU bash keeps that CR in the name, MSYS
+// bash treats it as the line end and deletes it, so `rm -rf build<CR><NL>` removes `build<CR>` on GNU and `build` on MSYS: both are reported
+// (the GNU word first, the MSYS reading second), never one guess. A CR elsewhere in a word is a tokenizer error and never reaches a target.
+function withMsysTarget(finding) {
+  if (typeof finding.target !== 'string' || !finding.target.endsWith('\r')) return [finding];
+  const msys = finding.target.replace(/\r+$/, '');
+  return msys === '' ? [finding] : [finding, { ...finding, target: msys }];
+}
+
 export function parseCommand(input) {
   if (typeof input !== 'string') {
     return { verdict: 'OUT_OF_SCOPE', findings: [{ reason: 'non-string input' }] };
@@ -1751,7 +2021,8 @@ export function parseCommand(input) {
   // never the public one.
   const destructions = results
     .filter((r) => r.verdict === 'DESTRUCTION')
-    .flatMap((r) => r.findings.map((f) => ({ verdict: 'DESTRUCTION', ...f })));
+    .flatMap((r) => r.findings.map((f) => ({ verdict: 'DESTRUCTION', ...f })))
+    .flatMap(withMsysTarget);
   if (destructions.length > 0) return { verdict: 'DESTRUCTION', findings: destructions };
 
   const outOfScope = results.filter((r) => r.verdict === 'OUT_OF_SCOPE');

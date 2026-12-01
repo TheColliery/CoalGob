@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCommand } from './parser.mjs';
+import { parseCommand, _workCountForTests, _resetWorkCountForTests } from './parser.mjs';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 function verdictOf(cmd) {
   return parseCommand(cmd).verdict;
@@ -3568,4 +3572,914 @@ test('coproc with an explicit NAME is a declared unjudged residual, not silent (
   const withName = parseCommand('coproc MYPROC rm -rf build');
   assert.equal(withName.verdict, 'OUT_OF_SCOPE');
   assert.equal(withName.findings[0].kind, 'unjudged');
+});
+
+// --- Group 105 (CWK-177, a peer guard's fixes read by CLASS against this
+// guard) - PINS for classes that already resolved correctly but had no
+// test naming them. Each row was fed to parseCommand as a STRING (never
+// executed). Classes: a quoted/heredoc/data context must neither hide a
+// real verb behind it nor be read as one; a verb assembled from quoted or
+// escaped fragments is still that verb; a verb is found by COMMAND WORD,
+// not by a text match on the line (a word that merely contains or quotes
+// `dd`/`rm` is data); a destroyer behind sudo/doas/env/VAR= prefixes, with
+// its operands in either order, is still named; a shell or interpreter
+// behind a launcher is the declared boundary, never silently opened ---
+test('data and quote context neither hides a real verb nor becomes one (Group 105)', () => {
+  const cases = [
+    ['echo "it\'s" ; rm -rf x', 'DESTRUCTION'],
+    ['echo \'a"b\' ; rm -rf x', 'DESTRUCTION'],
+    ['VAR="rm -rf x" ; ls -n', 'NO_MATCH'],
+    ['printf \'{"cmd":"rm -rf x"}\' | jq .', 'NO_MATCH'],
+    ['echo "rm -rf build" > notes.txt', 'DESTRUCTION'],
+    ['cat > f <<\'EOF\'\nrm -rf x\nEOF\nls -n', 'DESTRUCTION'],
+    ['git commit -m "rm -rf build"', 'NO_MATCH'],
+    ['grep "rm -rf" file', 'NO_MATCH'],
+  ];
+  for (const [cmd, expected] of cases) {
+    assert.equal(verdictOf(cmd), expected, cmd);
+  }
+});
+
+test('a verb assembled from quoted or escaped fragments is still that verb (Group 105)', () => {
+  const cases = [
+    ["r''m -rf x", 'DESTRUCTION'],
+    ['"r"m -rf x', 'DESTRUCTION'],
+    ['r\\m -rf x', 'DESTRUCTION'],
+    ["'rm' -rf x", 'DESTRUCTION'],
+    ['rm \\\n-rf x', 'DESTRUCTION'],
+    ['r\\\nm -rf x', 'DESTRUCTION'],
+  ];
+  for (const [cmd, expected] of cases) {
+    assert.equal(verdictOf(cmd), expected, cmd);
+  }
+});
+
+test('dd is found by command word, with either operand order, behind a prefix, and is data when it is only a word (Group 105)', () => {
+  const named = [
+    'dd if=/dev/zero of=/dev/sda',
+    'dd if=./disk.img of=/dev/sdb',
+    'dd if="/dev/zero" of=/dev/sda',
+    'dd of=/dev/sda if=/dev/zero',
+    'sudo dd if=/dev/zero of=/dev/sda',
+    'cat x | dd of=/dev/sda',
+  ];
+  for (const cmd of named) {
+    assert.equal(verdictOf(cmd), 'OUT_OF_SCOPE', cmd);
+    assert.equal(kindOf(cmd), 'unrouted', cmd);
+  }
+  for (const cmd of ['echo dd if=/dev/zero', 'grep dd if=/dev/zero file', 'add if=x', 'truncated -s 0 f']) {
+    assert.equal(verdictOf(cmd), 'NO_MATCH', cmd);
+  }
+});
+
+test('a shell or interpreter behind a launcher, or fed by a pipe, is the declared boundary (Group 105)', () => {
+  const declared = [
+    "bash --noprofile -c 'rm -rf x'",
+    'sh -c "rm -rf x"',
+    "echo 'rm -rf x' | sh",
+    "echo 'rm -rf x' | bash",
+    "printf 'rm -rf x' | bash -s",
+    "sudo bash -c 'rm -rf x'",
+    'env bash -c "rm x"',
+    "nice -n 5 sh -c 'rm x'",
+    "timeout 5 bash -c 'rm x'",
+    "doas sh -c 'rm x'",
+  ];
+  for (const cmd of declared) {
+    assert.equal(verdictOf(cmd), 'OUT_OF_SCOPE', cmd);
+    assert.equal(kindOf(cmd), 'declared', cmd);
+  }
+  assert.equal(kindOf("bash <<< 'rm -rf x'"), 'unjudged');
+  assert.equal(kindOf('cat <<EOF | bash\nrm -rf x\nEOF'), 'unjudged');
+});
+
+// --- Group 106 (CWK-177, append and subscripted assignment words) - an
+// assignment word before the command is `NAME=value`, `NAME+=value`
+// (append) or `NAME[sub]=value`; ASSIGNMENT_RE knew only the first, so a
+// verb behind an append or subscripted assignment was read as a command
+// NAME and the real verb behind it was never reached. CITED SOURCE, RUN
+// live on this host's bash 5.3.15 (scratchpad probe, harmless commands):
+// `FOO=a; FOO+=b printenv FOO` prints `FOO=ab` (the append form is an
+// assignment prefix and the command runs); `a[0]=1 true` and `FOO+=1 true`
+// both exit 0 (the command runs); the control `FOO-x=1 true` is `command
+// not found` (a word that is not an assignment is the command name) ---
+// ships-if-missing: `FOO+=1 rm -rf x` deletes `x` for real while this
+// parser reported NO_MATCH.
+test('an append or subscripted assignment prefix is skipped like NAME=value (Group 106)', () => {
+  const resolved = [
+    'FOO+=1 rm -rf x',
+    'FOO=1 BAR+=2 rm -rf x',
+    'FOO+=bar nice rm -rf x',
+    'sudo FOO+=1 rm -rf x',
+    'env FOO+=1 rm -rf x',
+    'a[0]=1 rm -rf x',
+    'FOO+= rm -rf x',
+  ];
+  for (const cmd of resolved) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'DESTRUCTION', cmd);
+    assert.equal(r.findings[0].verb, 'rm', cmd);
+    assert.equal(r.findings[0].target, 'x', cmd);
+  }
+  assert.equal(verdictOf('GIT_CONFIG_PARAMETERS+=x git clean -fd'), 'OUT_OF_SCOPE');
+  assert.equal(kindOf('GIT_CONFIG_PARAMETERS+=x git clean -fd'), 'unrouted');
+});
+
+test('only a real assignment word is skipped: a non-assignment word is the command name, and an operand is still an operand (Group 106)', () => {
+  // `FOO-x=1` is not an assignment (bash: command not found), so nothing here runs rm.
+  assert.equal(verdictOf('FOO-x=1 rm -rf x'), 'NO_MATCH');
+  // After the verb, an assignment-shaped word is an ordinary operand and is still the at-risk path.
+  const r = parseCommand('rm -rf FOO+=1');
+  assert.equal(r.verdict, 'DESTRUCTION');
+  assert.equal(r.findings[0].target, 'FOO+=1');
+});
+
+// --- Group 107 (CWK-177, the PowerShell foreach STATEMENT) - a compound
+// statement whose body runs a direct destruction verb, the same class as
+// the bash `if`/`while`/`do` words already skipped at word 0. CITED
+// SOURCE, RUN live on this host's Windows PowerShell 5.1.26100.9549: the
+// statement form `foreach ($i in 1..2) { $i }` takes a parenthesised head;
+// `foreach { 1 }` at the start of a statement is a parse error (the head
+// is mandatory there); the same word after a pipe, with braces directly,
+// is the alias of ForEach-Object. So `foreach` followed by `(` (or glued
+// as `foreach(`) is the statement keyword. A body that holds no listed
+// verb is untouched ---
+// ships-if-missing: a listed verb inside the statement's body was never
+// looked at, because `foreach` was read as an unknown command name.
+test('a foreach statement with a parenthesised head is skipped like if/while, so a listed verb in its body is reached (Group 107)', () => {
+  const reached = [
+    'foreach ($f in Get-ChildItem) { Remove-Item $f }',
+    'foreach($f in $files) { Remove-Item $f }',
+    'foreach ($x in $list) { del $x }',
+  ];
+  for (const cmd of reached) {
+    assert.notEqual(verdictOf(cmd), 'NO_MATCH', cmd);
+  }
+  assert.equal(verdictOf('foreach ($f in $files) { Write-Host $f }'), 'NO_MATCH');
+});
+
+// --- Group 108 (16f, census row CG-6; CodeRabbit PR #2 thread T6) - `env -S`
+// / `--split-string` hands env a STRING that env splits and RUNS as the
+// command, so a destroyer inside that string was never seen: skipEnvFlags
+// skipped `-S` together with its value. The answer is the one `sh -c`
+// already gets, kind `declared` (the string is a command line this
+// stateless parser does not read) - ends the silent NO_MATCH, adds no
+// parsing of the string. COMPLETE THE SET, axes named:
+//   axis 1 SPELLING: `-S str` / `-Sstr` / clustered `-iS`, `-vS`, `-iSstr`
+//   (a short cluster is read left to right and ends at the first
+//   value-taking letter: `-uS` is `-u` with the value `S`, NOT -S) / long
+//   `--split-string str`, `--split-string=str`, and every unambiguous
+//   getopt_long prefix (`--s`, `--sp`, ... `--split`).
+//   axis 5 STRUCTURAL: env anywhere in a prefix chain (`sudo env -S`,
+//   `FOO=1 env -S`, `nice env -S`, `timeout 5 env -S`, `env -i -S`).
+// CITED SOURCE: GNU coreutils 8.32 `env --help` ("-S, --split-string=S")
+// RAN live; the spellings above RAN with `echo` as the string (the string
+// was split and executed in each, `-uS echo hi` instead unset a variable
+// named S and ran `echo hi`; `-CS` tried to chdir to `S`); the prefix
+// forms `--s=`, `--sp`, `--spl=` RAN and were accepted. The long-option
+// list used for ambiguity is that same `--help` text. `-a/--argv0` is not
+// in 8.32 and is not modelled: where a newer env has it, `-aS x` is
+// over-admitted (the safe direction).
+const ENV_SPLIT_SPELLINGS = [
+  "env -S 'rm -rf build'",
+  "env -S'rm -rf build'",
+  "env -iS 'rm -rf build'",
+  "env -vS 'rm -rf build'",
+  "env -iS'rm -rf build'",
+  "env --split-string 'rm -rf build'",
+  "env --split-string='rm -rf build'",
+  "env --split 'rm -rf build'",
+  "env --spl='rm -rf build'",
+  "env --s='rm -rf build'",
+  "env -i -S 'rm -rf build'",
+  "env -u BAR -S 'rm -rf build'",
+  "sudo env -S 'rm -rf build'",
+  "FOO=1 env -S 'rm -rf build'",
+  "nice env -S 'rm -rf build'",
+  "timeout 5 env -S 'rm -rf build'",
+  "env -C /tmp -S 'rm -rf build'",
+];
+
+test('env -S / --split-string in every spelling is OUT_OF_SCOPE declared, never a silent NO_MATCH (Group 108, CG-6)', () => {
+  for (const cmd of ENV_SPLIT_SPELLINGS) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'OUT_OF_SCOPE', cmd);
+    assert.equal(r.findings[0].kind, 'declared', cmd);
+  }
+});
+
+test('env flags that only LOOK like -S stay NO_MATCH: -uS and -CS take S as a value, and a destroyer after the string still wins (Group 108, CG-6)', () => {
+  for (const cmd of ['env -uS echo hi', 'env -CS echo hi', 'env -u S echo hi', 'env --unset=S echo hi', 'env -i echo hi', 'env echo hi']) {
+    assert.equal(verdictOf(cmd), 'NO_MATCH', cmd);
+  }
+  // A real destroyer in COMMAND position keeps its DESTRUCTION verdict: the new admission only replaces a NO_MATCH.
+  assert.equal(verdictOf("env -S 'echo' rm -rf y"), 'DESTRUCTION');
+  assert.equal(verdictOf('env rm -rf y'), 'DESTRUCTION');
+});
+
+// --- Group 109 (16f, census row CG-7; CodeRabbit PR #2 thread T7) - mv's
+// backup switch exempts a move only when it really BACKS UP. isMvBackupFlag
+// read the flag's name and never its value, so `--backup=none` / `=off`
+// (which make NO backup, the destination is overwritten) was NO_MATCH.
+// The CONTROL value is resolved the way GNU argmatch does: an exact name,
+// else an unambiguous PREFIX, where two names of the SAME type are not
+// ambiguous (`no` and `non` are none; `ne` is never, a simple backup; `n`
+// is ambiguous and mv refuses, so nothing is overwritten). The effective
+// CONTROL is the LAST `--backup=VALUE` before `--`, else an inline
+// `VERSION_CONTROL=` assignment in the command's own prefix, else unknown
+// (the real environment is invisible to a stateless parser: STATED LIMIT,
+// `mv -b a b` stays exempt). A bare `-b` / `--backup` never sets a value
+// (`--backup=none -b` is still none). axes: 1 SPELLING (value prefixes,
+// long-name prefixes `--bac=`), 3 OVERRIDE ORDER (last value wins),
+// 5 STRUCTURAL (the inline assignment, also behind `env`), `--` ends flags.
+// CITED SOURCE: GNU coreutils 8.32 `mv` RUN live in a temp folder,
+// scratchpad/16f/mv-probe.out (every value above: none off no non o of
+// overwrite with no backup; n ambiguous rc 1; ne never; nu numbered;
+// NONE and bogus invalid rc 1; empty value falls back to the default
+// backup; `-b` with VERSION_CONTROL=none/off made none, =numbered made
+// numbered; an explicit value beat the variable in both directions).
+test('mv --backup=CONTROL: a CONTROL that makes no backup is a DESTRUCTION of the destination (Group 109, CG-7)', () => {
+  const noBackup = [
+    'mv --backup=none src existing', 'mv --backup=off src existing', 'mv --backup=no src existing',
+    'mv --backup=non src existing', 'mv --backup=o src existing', 'mv --backup=of src existing',
+    'mv --bac=none src existing', 'mv --backup=numbered --backup=none src existing',
+    'mv --backup=none -b src existing', 'mv -b --backup=none src existing',
+    'mv --backup=none --backup src existing',
+    'VERSION_CONTROL=none mv -b src existing', 'VERSION_CONTROL=off mv --backup src existing',
+    'env VERSION_CONTROL=none mv -b src existing', 'FOO=1 VERSION_CONTROL=no mv -b src existing',
+    'VERSION_CONTROL=numbered mv --backup=none src existing',
+    'mv -- --backup src existing',
+  ];
+  for (const cmd of noBackup) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'DESTRUCTION', cmd);
+  }
+  assert.equal(parseCommand('mv --backup=none src existing').findings[0].target, 'existing');
+});
+
+test('mv --backup=CONTROL: a CONTROL that backs up, or that mv refuses, leaves the destination recoverable and stays exempt (Group 109, CG-7)', () => {
+  const recoverable = [
+    'mv -b src existing', 'mv --backup src existing', 'mv --backup= src existing',
+    'mv --backup=numbered src existing', 'mv --backup=t src existing', 'mv --backup=nu src existing',
+    'mv --backup=nil src existing', 'mv --backup=existing src existing', 'mv --backup=simple src existing',
+    'mv --backup=never src existing', 'mv --backup=ne src existing', 'mv --backup=s src existing',
+    'mv --backup=none --backup=numbered src existing',
+    // mv refuses these (rc 1, nothing overwritten): ambiguous, wrong case, unknown.
+    'mv --backup=n src existing', 'mv --backup=NONE src existing', 'mv --backup=bogus src existing',
+    'VERSION_CONTROL=numbered mv -b src existing', 'VERSION_CONTROL=none mv --backup=numbered src existing',
+    'VERSION_CONTROL= mv -b src existing',
+  ];
+  for (const cmd of recoverable) {
+    assert.equal(verdictOf(cmd), 'NO_MATCH', cmd);
+  }
+});
+
+// --- Group 110 (16f, census row CG-8; CodeRabbit PR #2 thread T8) - with a
+// REFERENCE file, truncate's relative SIZE modifiers are taken against the
+// reference file, not against the target, so `+`, `>` and `%` can shrink the
+// target and the grow-only exemption must not apply. CITED SOURCE: GNU
+// coreutils 8.32 `truncate --help` ("-r, --reference=RFILE base size on
+// RFILE"; "SIZE is an integer ... if -r is used the size is relative to
+// RFILE" is the manual's rule, and RUN live: a 4-byte small.txt and a
+// 1000-byte big.txt went to 4 bytes under `truncate -r small.txt -s +0
+// big.txt`, scratchpad/16e/gnu.out). Axes: 1 SPELLING (-r separate, joined
+// `-rsmall`, clustered `-cr`, --reference separate and `=`, every
+// unambiguous long prefix `--ref`), 3 OVERRIDE ORDER n/a (the reference
+// changes the base whatever the order of -r and -s), `--` ends the flags
+// (a file named -r after `--` is no reference).
+test('truncate with a reference file is a DESTRUCTION for every relative size modifier and every spelling of the reference (Group 110, CG-8)', () => {
+  const shrinks = [
+    'truncate -r small.txt -s +0 big.txt', 'truncate --reference=small.txt --size=+0 big.txt',
+    'truncate -s +0 -r small.txt big.txt', 'truncate -cr small.txt -s +0 big.txt',
+    'truncate -rsmall.txt -s +0 big.txt', 'truncate --reference small.txt --size +0 big.txt',
+    'truncate --ref=small.txt --siz=+0 big.txt', "truncate -r small.txt -s '>0' big.txt",
+    'truncate -r small.txt --size=%2 big.txt', 'truncate -r small.txt -s+0 big.txt',
+  ];
+  for (const cmd of shrinks) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'DESTRUCTION', cmd);
+    assert.equal(r.findings[0].target, 'big.txt', cmd);
+  }
+});
+
+test('truncate without a reference keeps its grow-only exemption, and a -r after -- is a file name (Group 110, CG-8)', () => {
+  for (const cmd of ['truncate -s +10 big.txt', "truncate -s '>0' big.txt", 'truncate -s %2 big.txt', 'truncate -cs+10 big.txt', 'truncate --size=+10 big.txt', 'truncate -s +10 -- -r big.txt']) {
+    assert.equal(verdictOf(cmd), 'NO_MATCH', cmd);
+  }
+});
+
+// --- Group 111 (16f, census row CG-9; CodeRabbit PR #2 thread T10) - a
+// heredoc's OPERATOR LINE is ordinary shell and its BODIES start after that
+// line's newline, in the order the operators appeared. The tokenizer used to
+// swallow everything from the delimiter to the end of the line and then one
+// body, so (a) `cat <<EOF > out.txt` was flagged only because the redirect
+// was hidden (the other order reported DESTRUCTION), (b) a command after the
+// delimiter (`<<EOF && rm -rf build`) vanished from the finding set, and
+// (c) with two heredocs the second body was read as COMMANDS. The fix
+// queues each delimiter and reads the bodies when the operator line ends,
+// and ends the delimiter word at an unquoted metacharacter as bash does.
+// CITED SOURCE: bash 5.3.15 RUN live in a temp folder, every shape below,
+// scratchpad/16f/heredoc-probe.out (tail after the delimiter ran AFTER the
+// body; two heredocs read their bodies in order and only the last is
+// stdin; `<<EOF;echo`, `<<EOF>out`, `<<EOF|tr` end the delimiter at the
+// metacharacter; a quoted delimiter may hold spaces; `<<-` strips leading
+// tabs from the end line; `<<EOF > out2.txt` truncated out2.txt).
+// Axes: 5 STRUCTURAL (line vs body), 3 ORDER (bodies in operator order),
+// 1 SPELLING (quoted delimiter forms, `<<-`).
+test('a redirect after the heredoc delimiter is read, so both argument orders agree (Group 111, CG-9 leg a)', () => {
+  const after = parseCommand('cat <<EOF > out.txt\nbody\nEOF');
+  const before = parseCommand('cat > out.txt <<EOF\nbody\nEOF');
+  assert.equal(after.verdict, 'DESTRUCTION');
+  assert.deepEqual(after.findings.map((f) => f.target), ['out.txt']);
+  assert.deepEqual(after.findings.map((f) => f.target), before.findings.map((f) => f.target));
+});
+
+test('a command after the delimiter on the operator line is a segment of its own, in the finding set (Group 111, CG-9 leg b)', () => {
+  for (const cmd of ['rm -f a.txt; cat <<EOF && rm -rf build\nx\nEOF', 'rm -f a.txt; cat <<EOF;rm -rf build\nx\nEOF', 'rm -f a.txt; cat <<EOF&&rm -rf build\nx\nEOF']) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'DESTRUCTION', cmd);
+    assert.deepEqual(r.findings.map((f) => f.target), ['a.txt', 'build'], cmd);
+  }
+  const redirectGlued = parseCommand('cat <<EOF>out.txt\nx\nEOF');
+  assert.deepEqual(redirectGlued.findings.map((f) => f.target), ['out.txt']);
+});
+
+test('bodies are read in operator order and are never commands; the line after the last body is (Group 111, CG-9 leg c)', () => {
+  const two = parseCommand('cat <<A <<B\na\nA\nrm -rf build\nB');
+  assert.equal(two.verdict, 'OUT_OF_SCOPE');
+  assert.equal(two.findings[0].kind, 'unjudged');
+  const withTail = parseCommand('cat <<A <<B\nrm -rf one\nA\nrm -rf two\nB\nrm -rf three');
+  assert.equal(withTail.verdict, 'DESTRUCTION');
+  assert.deepEqual(withTail.findings.map((f) => f.target), ['three']);
+  // The same two heredocs on a pipeline's two commands: both bodies still follow the line.
+  assert.notEqual(verdictOf('cat <<A | cat <<B\nrm -rf one\nA\nrm -rf two\nB'), 'DESTRUCTION');
+});
+
+test('quoted delimiters, <<- tab stripping, a trailing comment, and an unterminated heredoc (Group 111, CG-9)', () => {
+  assert.deepEqual(parseCommand("cat <<'EOF' > out.txt\n$x\nEOF").findings.map((f) => f.target), ['out.txt']);
+  assert.deepEqual(parseCommand('cat <<"E O F" > out.txt\nrm -rf build\nE O F').findings.map((f) => f.target), ['out.txt']);
+  assert.notEqual(verdictOf('cat <<-EOF # note\n\trm -rf build\n\tEOF'), 'DESTRUCTION');
+  assert.equal(verdictOf('cat <<-EOF # note\n\trm -rf build\n\tEOF'), 'OUT_OF_SCOPE');
+  for (const cmd of ['cat <<EOF\nrm -rf build', 'cat <<A <<B\nx\nA']) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'OUT_OF_SCOPE', cmd);
+    assert.equal(r.findings[0].kind, 'unjudged', cmd);
+  }
+});
+
+test('the delimiter word is not an operand of the command (Group 111, CG-9)', () => {
+  const r = parseCommand('rm -rf build <<EOF\nx\nEOF');
+  assert.equal(r.verdict, 'DESTRUCTION');
+  assert.deepEqual(r.findings.map((f) => f.target), ['build']);
+});
+
+// --- Group 112 (16f, census row CG-10; CodeRabbit PR #2 thread T11) - a
+// drive-letter path word (`C:` then a backslash) turns bash's backslash
+// escape OFF for the rest of the word (Set Z7: cmd.exe has no backslash
+// escape). A backslash before a QUOTE inside such a word is where the two
+// readings part: bash makes the quote a literal character, the drive-path
+// reading let it open a quoted run that swallowed `&& rm -rf build`, a
+// silent NO_MATCH while real bash ran the rm. The fix is a tokenizer
+// error (OUT_OF_SCOPE, kind unjudged), the honest answer when two grammars
+// disagree and one hides a command. CITED SOURCE: bash 5.x RUN live in a
+// temp folder (scratchpad/16f/drive-probe.out): `echo C:<bs>' && rm -rf
+// build && echo <bs>'` and the double-quote twin REMOVED build; the
+// parser's before-verdicts are scratchpad/16f/cg10-before.out.
+// DELIBERATE NARROWING of the row's stated fix (quote, whitespace OR
+// separator): the same RUN showed the whitespace and separator shapes do
+// NOT hide a command from the drive-path reading (`C:<bs>;` and `C:<bs>|`
+// make bash NOT run the rm the parser flags, an over-flag; `C:<bs> &&`
+// ran it and is flagged; `C:<bs>&&` the same), so erroring on them would
+// only turn a correct DESTRUCTION for the very common trailing backslash
+// (`rmdir /s /q C:<bs>build<bs> && ...`) into an unjudged admission.
+// Axes: 1 SPELLING (both quote characters, the drive letter at word start
+// and after a flag prefix `-Path:C:<bs>'`), 5 STRUCTURAL (the sticky
+// mid-word drive detection).
+const DBS = String.fromCharCode(92);
+test('a backslash before a quote inside a drive-letter path word is a tokenizer error, never a silent NO_MATCH (Group 112, CG-10)', () => {
+  const hidden = [
+    'echo a:' + DBS + "' && rm -rf build && echo " + DBS + "'",
+    'echo C:' + DBS + "' && rm -rf build && echo " + DBS + "'",
+    'echo C:' + DBS + '" && rm -rf build && echo ' + DBS + '"',
+    'echo -Path:C:' + DBS + "' && rm -rf build",
+    'echo C:' + DBS + 'temp' + DBS + "' && rm -rf build",
+  ];
+  for (const cmd of hidden) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'OUT_OF_SCOPE', cmd);
+    assert.equal(r.findings[0].kind, 'unjudged', cmd);
+  }
+});
+
+test('bare Windows paths keep their literal backslashes: trailing, UNC, quoted and before whitespace or a separator (Group 112, CG-10)', () => {
+  const del = parseCommand('del C:' + DBS + 'temp' + DBS + 'a.txt');
+  assert.equal(del.verdict, 'DESTRUCTION');
+  assert.equal(del.findings[0].target, 'C:' + DBS + 'temp' + DBS + 'a.txt');
+  const trailing = parseCommand('rmdir /s /q C:' + DBS + 'build' + DBS + ' && echo done');
+  assert.equal(trailing.verdict, 'DESTRUCTION');
+  assert.equal(trailing.findings[0].target, 'C:' + DBS + 'build' + DBS);
+  assert.equal(parseCommand('rmdir /s /q C:' + DBS + 'build' + DBS).findings[0].target, 'C:' + DBS + 'build' + DBS);
+  assert.equal(verdictOf('echo C:' + DBS + DBS + 'server' + DBS + 'share'), 'NO_MATCH');
+  assert.equal(verdictOf('echo "C:' + DBS + 'Program Files' + DBS + 'x" && rm -rf build'), 'DESTRUCTION');
+  for (const cmd of ['echo C:' + DBS + ' && rm -rf build', 'echo C:' + DBS + '; rm -rf build', 'echo C:' + DBS + '| rm -rf build']) {
+    assert.equal(verdictOf(cmd), 'DESTRUCTION', cmd);
+  }
+});
+
+// --- Group 113 (16f bounce H1, census row CG-10, the set completed) - the
+// reviewer's brute force found the one quote-opening member Group 112 left:
+// a backslash before `$'`. In a drive-letter word the backslash is literal,
+// so the parser read `$'` as an ANSI-C run and its inner backslash-quote as
+// an escaped quote; bash reads `\$` (a literal dollar) then a plain
+// single-quoted run that the same backslash-quote CLOSES. The two quote at
+// different places, the parser's run swallowed `&& rm -rf build`, and real
+// bash ran the rm. The error set is now the three that OPEN a quoted run
+// after a backslash: `'`, `"` and `$'`. CITED SOURCE: bash 5.x RUN live
+// (scratchpad/16f/b1-before.out): the four witnesses, the word-start and
+// flag-prefix spellings all REMOVED build while the parser said NO_MATCH;
+// the MEASURED-SAFE members stay literal: a backslash before `$"` (both
+// readings open the same double-quoted run), before a backtick (bash does
+// not run the rm there, the parser over-flags: the safe direction), two
+// backslashes, and `$` followed by a non-quote.
+test("a backslash before $' in a drive-letter path word is a tokenizer error, the four reviewer witnesses pinned (Group 113, CG-10)", () => {
+  const witnesses = [
+    'echo a:' + DBS + "$'x" + DBS + "' && rm -rf build && echo ''" + DBS + "'",
+    'echo a:' + DBS + "$'x" + DBS + "'; rm -rf build; echo ''" + DBS + "'",
+    'echo a:' + DBS + "$'x" + DBS + "' && rm -rf build && echo ' " + DBS + "'",
+    'echo a:' + DBS + "$'x" + DBS + "'; rm -rf build; echo ' " + DBS + "'",
+    'echo C:' + DBS + "$'x" + DBS + "' && rm -rf build && echo ''" + DBS + "'",
+    'echo -Path:C:' + DBS + "$'x" + DBS + "' && rm -rf build && echo ''" + DBS + "'",
+  ];
+  for (const cmd of witnesses) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'OUT_OF_SCOPE', cmd);
+    assert.equal(r.findings[0].kind, 'unjudged', cmd);
+  }
+});
+
+test('the measured-safe backslash members stay literal in a drive-letter word (Group 113, CG-10)', () => {
+  const BT = String.fromCharCode(96);
+  for (const cmd of [
+    'echo a:' + DBS + '$"x" && rm -rf build',
+    'echo a:' + DBS + BT + 'true' + BT + ' && rm -rf build',
+    'echo a:' + DBS + DBS + 'x && rm -rf build',
+    'echo a:' + DBS + '$x && rm -rf build',
+  ]) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'DESTRUCTION', cmd);
+    assert.deepEqual(r.findings.map((f) => f.target), ['build'], cmd);
+  }
+});
+
+// --- Group 114 (16f bounce M1, census row CG-9, the delimiter's quote removal) -
+// the heredoc delimiter word is a shell word: bash applies QUOTE REMOVAL to
+// it, so `<<$'EOF'`, `<<$"EOF"` and `<<"E\"OF"` name the delimiters EOF, EOF
+// and E"OF. The tokenizer kept the `$` (reading `$EOF`) and the backslash,
+// so the real delimiter line never matched, the body ran on, and the real
+// commands after it became body text: an incomplete finding set (the CG-9
+// leg (b) shape) or an unjudged `unterminated heredoc` that dropped the
+// earlier finding too. Quote removal applied: `'..'` literal, `".."` with a
+// backslash before `"`, `\`, `$` or a backtick removed, `$'..'` decoded as
+// ANSI-C (the same decoder the word scanner uses), `$".."` as `"..".`
+// CITED SOURCE: bash 5.x RUN live, every form below (scratchpad/16f/
+// b2-before.out): `rm -rf build` after the real delimiter RAN in all nine,
+// the parser missed it in all nine; in `"E\nOF"` the backslash before an
+// ordinary letter is KEPT (the control, unchanged). Each form carries an
+// earlier destruction (`rm -f a.txt`) so the incomplete-finding-set shape
+// is pinned too: both findings, in order.
+function heredocWith(openLine, ...rest) {
+  return ['rm -f a.txt; cat <<' + openLine, 'x', ...rest].join('\n');
+}
+test('the heredoc delimiter is read with bash quote removal: $\'..\', $"..", and a backslash inside double quotes (Group 114, CG-9)', () => {
+  const BT = String.fromCharCode(96);
+  const forms = [
+    heredocWith("$'EOF'", 'EOF', 'rm -rf build', '$EOF'),
+    heredocWith('$"EOF"', 'EOF', 'rm -rf build', '$EOF'),
+    heredocWith('"E' + DBS + '"OF"', 'E"OF', 'rm -rf build'),
+    heredocWith('"E' + DBS + DBS + 'OF"', 'E' + DBS + 'OF', 'rm -rf build'),
+    heredocWith('"E' + DBS + '$OF"', 'E$OF', 'rm -rf build'),
+    heredocWith('"E' + DBS + BT + 'OF"', 'E' + BT + 'OF', 'rm -rf build'),
+    heredocWith("$'E" + DBS + "x4fF'", 'EOF', 'rm -rf build'),
+    heredocWith("$'E" + DBS + "117F'", 'EOF', 'rm -rf build'),
+    heredocWith("$'E" + DBS + "tOF'", 'E\tOF', 'rm -rf build'),
+  ];
+  for (const cmd of forms) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'DESTRUCTION', cmd);
+    assert.deepEqual(r.findings.map((f) => f.target), ['a.txt', 'build'], cmd);
+  }
+});
+
+test('a backslash before an ordinary letter inside a quoted delimiter is kept, as bash keeps it (Group 114, CG-9)', () => {
+  const kept = parseCommand(heredocWith('"E' + DBS + 'nOF"', 'E' + DBS + 'nOF', 'rm -rf build'));
+  assert.deepEqual(kept.findings.map((f) => f.target), ['a.txt', 'build']);
+  // And a delimiter that never matches is still an unjudged unterminated heredoc, never a silent pass.
+  const open = parseCommand(heredocWith("$'EOF'", 'rm -rf build'));
+  assert.equal(open.verdict, 'OUT_OF_SCOPE');
+  assert.equal(open.findings[0].kind, 'unjudged');
+});
+
+// --- Group 115 (16f bounce 2, H2 + M4, census rows CG-12 and CG-9) - bash's
+// own token rule for `$` before a quote: a run of UNESCAPED `$` characters
+// pairs off as `$$` (the PID parameter), so only an ODD run's last `$`
+// opens `$'..'` / `$".."`; an escaped `\$` is a literal and starts no run.
+// The word scanner and (since 4dcac39) the heredoc delimiter reader both
+// looked only at the one `$` before the quote: `$$'a\'` was read as `$` +
+// an ANSI-C opener (where `\'` is an escape and the run swallows the next
+// `&& rm -rf build`), bash reads `$$` then a PLAIN quote that `\'` does not
+// protect. H2 is the word scanner's (older than the bounce, silent), M4 the
+// delimiter reader's copy (an incomplete finding set). ONE predicate,
+// `dollarOpensQuote`, now serves both readers and both openers (`$'` and
+// `$"`). CITED SOURCE: bash 5.x RUN live, reviewer probes rv-re3.mjs /
+// rv-re4.mjs and this room's scratchpad/16f/b3-before.out / b3-after.out:
+// `$$'a\'` in a word and `<<$$''`, `<<$$""`, `<<-$$''`, `<<E$$'x'` as
+// delimiters all let the later `rm -rf build` run; `$$$'..'` (odd run) and
+// `\$'..'` (escaped) still open / not open as before; `${x}$'..'` agrees.
+function BSQ(s) { return s.replace(/<BS>/g, DBS); }
+test("an even run of $ before a quote is the PID parameter, not an ANSI-C opener: the word scanner (Group 115, H2 / CG-12)", () => {
+  const witnesses = [
+    BSQ("echo $$'a<BS>' && rm -rf build && echo ''<BS>'"),
+    BSQ("echo $$'a<BS>'; rm -rf build; echo ''<BS>'"),
+    BSQ("echo x$$'a<BS>' && rm -rf build && echo ''<BS>'"),
+    BSQ("echo $$$$'a<BS>' && rm -rf build && echo ''<BS>'"),
+  ];
+  for (const cmd of witnesses) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'DESTRUCTION', cmd);
+    assert.deepEqual(r.findings.map((f) => f.target), ['build'], cmd);
+  }
+});
+
+test("an odd run still opens ANSI-C, an escaped dollar opens nothing, ${x} before it is unchanged (Group 115, H2 controls)", () => {
+  const odd = parseCommand(BSQ("echo $$$'a<BS>'' && rm -rf build && echo ''<BS>'"));
+  assert.equal(odd.verdict, 'DESTRUCTION');
+  assert.deepEqual(odd.findings.map((f) => f.target), ['build']);
+  const escaped = parseCommand(BSQ("echo <BS>$'a<BS>' && rm -rf build && echo ''<BS>'"));
+  assert.equal(escaped.verdict, 'DESTRUCTION');
+  assert.deepEqual(escaped.findings.map((f) => f.target), ['build']);
+  // `${x}$'..'`: the `$` after the brace is an ODD run of one, ANSI-C opens, and bash agrees (RUN: the rm did NOT run).
+  assert.equal(verdictOf(BSQ("echo ${x}$'a<BS>' && rm -rf build && echo ''<BS>'")), 'NO_MATCH');
+  // An escaped dollar then a real opener: `\$$'..'` is a literal `$` then ANSI-C.
+  assert.equal(verdictOf(BSQ("echo <BS>$$'a<BS>'' && rm -rf build && echo ''<BS>'")), 'DESTRUCTION');
+  // `$"` follows the same rule: `$$"a"` is the PID then a plain double-quoted run, the command after it is seen.
+  assert.deepEqual(parseCommand('echo $$"a" && rm -rf build').findings.map((f) => f.target), ['build']);
+});
+
+test("the heredoc delimiter applies the same $ run rule: <<$$'' and its siblings keep the later finding (Group 115, M4)", () => {
+  const forms = [
+    "rm -f a.txt; cat <<$$''\nx\n$$\nrm -rf build\n$",
+    'rm -f a.txt; cat <<$$""\nx\n$$\nrm -rf build\n$',
+    "rm -f a.txt; cat <<-$$''\nx\n\t$$\nrm -rf build\n$",
+    "rm -f a.txt; cat <<E$$'x'\ny\nE$$x\nrm -rf build\nE$x",
+  ];
+  for (const cmd of forms) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'DESTRUCTION', cmd);
+    assert.deepEqual(r.findings.map((f) => f.target), ['a.txt', 'build'], cmd);
+  }
+  // The odd run still decodes: <<$$$'x' names the delimiter $$x.
+  const odd = parseCommand("rm -f a.txt; cat <<$$$'x'\ny\n$$x\nrm -rf build");
+  assert.deepEqual(odd.findings.map((f) => f.target), ['a.txt', 'build']);
+});
+
+// --- Group 116 (16f bounce 3, H3, census row CG-12 again) - bash removes a
+// backslash-newline (line continuation) outside single quotes BEFORE it
+// tokenizes, so `$<BS>NL$'..'` is `$$'..'` to bash: the PID parameter, then a
+// PLAIN quote. dollarOpensQuote counted the `$` run and the escape run over
+// RAW characters, saw the newline break the run, counted one `$` (odd) and
+// opened ANSI-C where bash did not: the parser's ANSI-C run swallowed
+// `&& rm -rf build`, real bash ran it (the reviewer's brute force: 44
+// silent misses, all this shape). The predicate now reads the region of
+// `$`, backslash, CR and newline characters before the quote FORWARD, the
+// way bash joins the line: a backslash-newline pair (and, on this host's
+// bash, a backslash-CR-newline triple) is skipped as a continuation, a
+// backslash before a `$` or a backslash is an escaped literal that ends the
+// run, any other newline or CR is a plain character that ends it. CITED
+// SOURCE: bash 5.x RUN live (this room's scratchpad/16f/b4-before.out and
+// b4-after.out, every row run in bash; and the reviewer's rv-re2b.mjs /
+// rv-re2c.mjs). `<NL>` below is a real newline, `<BS>` one backslash.
+function BSN(s) { return s.replace(/<BS>/g, DBS).replace(/<NL>/g, '\n'); }
+const H3_TAIL = (sep) => BSN("'a<BS>'" + sep + 'rm -rf build' + sep + "echo ''<BS>'");
+test("a backslash-newline inside the $ run is a continuation: the reviewer's witnesses and the set around them are DESTRUCTION (Group 116, H3 / CG-12)", () => {
+  const silent = [
+    BSN('echo $<BS><NL>$') + H3_TAIL(' && '),
+    BSN('echo $<BS><NL>$') + H3_TAIL('; '),
+    BSN('$<BS><NL>$') + H3_TAIL('; '),
+    BSN('echo a=$<BS><NL>$') + H3_TAIL(' && '),
+    BSN('echo <BS><NL>$<BS><NL>$') + H3_TAIL(' && '),
+    BSN('echo $<BS><NL><BS><NL>$') + H3_TAIL(' && '),
+  ];
+  // The backslash-CR-LF row that stood here (a `$`, then backslash-CR-LF, then `$'..'`) was MSYS's reading only (GNU bash keeps the CR, so the
+  // pair is no continuation there): proven wrong as a DESTRUCTION pin by the 16f RE-INSPECT 3 (H5), moved to Group 117 where it is `unjudged`.
+  for (const cmd of silent) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'DESTRUCTION', JSON.stringify(cmd));
+    assert.deepEqual(r.findings.map((f) => f.target), ['build'], JSON.stringify(cmd));
+  }
+});
+
+test("the continuation rule keeps every opener bash keeps: odd run, escaped dollar, escaped backslash then a real newline (Group 116, H3 controls)", () => {
+  // Each row below agrees with real bash (RUN, b4-before.out / b4-after.out): where the ANSI-C run opens, bash hides the rm too (NO_MATCH);
+  // where it does not, bash runs the rm and the parser names it.
+  const opens = [
+    BSN('echo $$<BS><NL>$') + H3_TAIL(' && '),
+    BSN('echo <BS>$<BS><NL>$') + H3_TAIL(' && '),
+    BSN('echo $<BS><BS><NL>$') + H3_TAIL(' && '),
+    BSN('echo <BS><BS><NL>$') + H3_TAIL(' && '),
+  ];
+  for (const cmd of opens) assert.equal(verdictOf(cmd), 'NO_MATCH', JSON.stringify(cmd));
+  const closed = [
+    BSN('echo <BS><BS><BS><NL>$$') + H3_TAIL(' && '),
+    BSN('echo $<BS><NL><BS>$') + H3_TAIL(' && '),
+    'echo $$' + H3_TAIL(' && '),
+  ];
+  for (const cmd of closed) assert.equal(verdictOf(cmd), 'DESTRUCTION', JSON.stringify(cmd));
+  // A continuation between the last `$` and the quote makes bash open ANSI-C where the parser reads a plain quote: bash hides the rm, the parser names it (an over-flag, the safe direction), never a silent miss.
+  assert.notEqual(verdictOf(BSN('echo $<BS><NL>') + H3_TAIL(' && ')), 'NO_MATCH');
+});
+
+// --- Group 117 (16f bounce 4, H4 + H5, census row CG-13) - a CR inside the
+// `$` region before `$'` / `$"` is read differently by the two bash dialects
+// this guard runs under, so it is a tokenizer error (OUT_OF_SCOPE unjudged),
+// never a verdict. MSYS bash (Git Bash on Windows, RUN 5.3.15) DELETES every
+// CR before it tokenizes: `$<CR>$'..'` is `$$'..'` (the PID, then a plain
+// quote) and `<BS><CR>$'..'` is `<BS>$'..'` (an escaped dollar). GNU bash
+// keeps a CR as an ordinary character, and only backslash-NEWLINE continues a
+// line: `$<CR>$'..'` is a literal `$`, a CR and an ANSI-C opener, and
+// `<BS><CR><NL>` is an escaped CR then a real line end (bash manual 3.1.2.1;
+// RUN on GNU bash by the GNU leg below wherever CI offers one). H4 was the
+// predicate keeping the CR as a run-ending character (a silent miss on MSYS,
+// older than the bounce); H5 was bounce 3's backslash-CR-LF skip, which is
+// only MSYS's reading (a silent miss on GNU, introduced by ff25c36). The one
+// rule closes both. A CR that ends a LINE (CR directly before a newline, no
+// backslash before it) is a plain line end in both dialects and is unchanged.
+// `<CR>` below is a real carriage return, `<NL>` a real newline.
+function BSC(s) { return BSN(s).replace(/<CR>/g, '\r'); }
+const CR_TAIL = (sep) => BSC("'a<BS>'" + sep + 'rm -rf build' + sep + "echo ''<BS>'");
+test("a CR in the $ run before a quote is dialect-ambiguous: unjudged, never NO_MATCH (Group 117, H4 / H5 / CG-13)", () => {
+  const ambiguous = [
+    BSC('echo $<CR>$') + CR_TAIL(' && '), // H4, the MSYS witness
+    BSC('echo $<CR>$') + CR_TAIL('; '),
+    BSC('echo <BS><CR>$') + CR_TAIL(' && '), // MSYS: `<BS>$'..'`, an escaped dollar
+    BSC('echo $<BS><CR><NL>$$') + CR_TAIL('; '), // H5, the GNU witness (`;` so GNU reaches the rm)
+    BSC('echo $<BS><CR><NL>$$') + CR_TAIL(' && '), // H5 exactly as the reviewer wrote it
+    BSC('echo $<BS><CR><NL>$') + CR_TAIL(' && '), // the backslash-CR-LF triple that Group 116 once pinned as DESTRUCTION
+    BSC('echo $<CR>$"a"') + ' && rm -rf build',
+  ];
+  for (const cmd of ambiguous) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'OUT_OF_SCOPE', JSON.stringify(cmd));
+    assert.equal(r.findings[0].kind, 'unjudged', JSON.stringify(cmd));
+  }
+});
+
+test("a CR that ends a line stays a line end: $<CR><NL>$'..' reads as two lines in both dialects (Group 117 control)", () => {
+  // Two lines in MSYS (CR deleted) and in GNU (CR then newline): the lone `$` on line 2 opens ANSI-C in both, so the later rm is hidden
+  // in both (RUN on MSYS: the rm did not run); the parser said NO_MATCH before this bounce and still does. Pinned as it reads today.
+  assert.equal(verdictOf(BSC('echo $<CR><NL>$') + CR_TAIL(' && ')), 'NO_MATCH');
+  // The same shape with no CR is the unchanged LF controls of Groups 115 and 116.
+  assert.equal(verdictOf(BSC('echo $$') + CR_TAIL(' && ')), 'DESTRUCTION');
+});
+
+test("the heredoc delimiter reader reads a CR in its $ run the same way (Group 117, <<)", () => {
+  const forms = [
+    "rm -f a.txt; cat <<$\r$''\nx\n$\r\nrm -rf build\n",
+    'rm -f a.txt; cat <<$\r$""\nx\n$\r\nrm -rf build\n',
+    "rm -f a.txt; cat <<-$\r$''\nx\n\t$\r\nrm -rf build\n",
+    "rm -f a.txt; cat <<E$\r$'x'\ny\nE$\rx\nrm -rf build\n",
+  ];
+  for (const cmd of forms) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'OUT_OF_SCOPE', JSON.stringify(cmd));
+    assert.equal(r.findings[0].kind, 'unjudged', JSON.stringify(cmd));
+  }
+});
+
+// GNU leg: the H5 witness RUN on a GNU bash, found by CAPABILITY (a CR kept in a variable), never by process.platform. Where the capability
+// is absent (MSYS bash deletes the CR) the leg is a visible skip with the measured reason. The fixture rails of dispatch-transport.md
+// (seventh/eighth amendments): a fresh mkdtemp folder asserted to exist and to resolve under os.tmpdir() before anything runs or is removed,
+// no GIT_* in the child's environment, a killing timeout, and a registered teardown that removes only that folder.
+function bashRun(file, cwd) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  return spawnSync('bash', [file], { cwd, env, encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL' });
+}
+test('GNU bash keeps the CR, so the H5 witness runs the rm and the parser must not call it NO_MATCH (Group 117, GNU leg)', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg17-gnu-'));
+  t.after(() => {
+    if (fs.realpathSync.native(dir).startsWith(fs.realpathSync.native(os.tmpdir()) + path.sep)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  assert.ok(fs.existsSync(dir) && fs.realpathSync.native(dir).startsWith(fs.realpathSync.native(os.tmpdir()) + path.sep), 'fixture folder under os.tmpdir()');
+  const probe = path.join(dir, 'probe.sh');
+  fs.writeFileSync(probe, 'v=a\rb\necho ${#v}\n');
+  const p = bashRun(probe, dir);
+  const kept = !p.error && p.status === 0 && p.stdout.trim() === '3';
+  if (!kept) {
+    t.skip('this bash does not keep a CR as a character (printed ' + JSON.stringify(p.error ? String(p.error.code) : (p.stdout || '').trim()) + ', GNU bash prints 3): MSYS/Cygwin bash deletes it');
+    return;
+  }
+  const witness = BSC('echo $<BS><CR><NL>$$') + CR_TAIL('; ');
+  fs.mkdirSync(path.join(dir, 'build'));
+  fs.writeFileSync(path.join(dir, 'witness.sh'), witness + '\n');
+  bashRun(path.join(dir, 'witness.sh'), dir);
+  assert.equal(fs.existsSync(path.join(dir, 'build')), false, 'GNU bash ran the rm');
+  assert.notEqual(verdictOf(witness), 'NO_MATCH');
+});
+
+// --- Group 118 (17c, census row CG-14, 9a-F9 widened; the 16f RE-INSPECT 4 H6) - the CG-13 rule widened from the `$` region to every
+// word. MSYS bash DELETES every CR before it tokenizes, GNU bash keeps it as an ordinary character (CITED SOURCE: RAN on this box's MSYS
+// bash 5.3.15, scratchpad/16f/rv-re4a.out and rv-re4b.out: 67 of 606 single-CR-insertion rows ran the rm while the parser said NO_MATCH;
+// GNU bash READ, bash manual 3.1.2.1, and RUN by the GNU leg below wherever CI offers one). So a CR inside or beside a word hides a
+// verb on MSYS (`r<CR>m`, `rm<CR>`, a CR after `;`, a CR inside a quoted verb, a CR after a backslash-quote): the ONE rule is that a CR
+// outside a heredoc body that is not directly before a newline, and a backslash directly before a CR (MSYS joins the line), is a
+// tokenizer error (OUT_OF_SCOPE unjudged), the CG-13 shape. A CR directly before a newline is the line end on MSYS and the last
+// character of the word on GNU: the word is kept as GNU reads it AND, when it is a target, its MSYS reading (the CR removed) is
+// reported beside it, two targets (`rm -rf build<CR><NL>` removes `build` on MSYS and `build<CR>` on GNU). Inside a heredoc body a CR is
+// body text, except a terminator line that matches the delimiter only once a trailing CR is ignored: the two dialects end the body on
+// different lines there (MSYS: here; GNU: later), so it is an error too. `<CR>` is a real carriage return, `<NL>` a real newline.
+const H6_WITNESSES = [
+  BSC('r<CR>m -rf build'),
+  BSC('rm<CR> -rf build'),
+  BSC('echo a;<CR> rm -rf build'),
+  BSC('"r<CR>m" -rf build'),
+  BSC("echo <BS><CR>'; rm -rf build; echo ''<BS>'"),
+];
+test("a CR inside or beside a word is the dialect error: the five H6 witnesses are unjudged, never NO_MATCH (Group 118, CG-14)", () => {
+  for (const cmd of H6_WITNESSES) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'OUT_OF_SCOPE', JSON.stringify(cmd));
+    assert.equal(r.findings[0].kind, 'unjudged', JSON.stringify(cmd));
+  }
+});
+
+test("a backslash directly before a CR is the dialect error even when a newline follows: MSYS joins the line (Group 118, CG-14)", () => {
+  for (const cmd of [BSC('r<BS><CR><NL>m -rf build'), BSC('rm -rf <BS><CR><NL>build'), BSC('echo a <BS><CR>')]) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'OUT_OF_SCOPE', JSON.stringify(cmd));
+    assert.equal(r.findings[0].kind, 'unjudged', JSON.stringify(cmd));
+  }
+});
+
+test("a CR directly before a newline is a line end: a target there is reported twice, the GNU word and its MSYS reading (Group 118, CG-14)", () => {
+  const rm = parseCommand(BSC('rm -rf build<CR><NL>'));
+  assert.equal(rm.verdict, 'DESTRUCTION');
+  assert.deepEqual(rm.findings.map((f) => f.target), ['build\r', 'build']);
+  // A CRLF script whose lines are otherwise clean: the destroyer line is flagged on both readings, the clean line reads NO_MATCH.
+  const script = parseCommand(BSC('rm -rf build<CR><NL>echo ok<CR><NL>'));
+  assert.equal(script.verdict, 'DESTRUCTION');
+  assert.deepEqual(script.findings.map((f) => f.target), ['build\r', 'build']);
+  assert.equal(verdictOf(BSC('echo ok<CR><NL>')), 'NO_MATCH');
+  assert.equal(verdictOf(BSC('echo ok<CR><NL>ls -la<CR><NL>')), 'NO_MATCH');
+  // A target that does not end in a CR is unchanged: one target, no sibling.
+  assert.deepEqual(parseCommand('rm -rf build\nls').findings.map((f) => f.target), ['build']);
+});
+
+test("a heredoc body keeps its CRs, but a terminator line the two dialects read differently is the dialect error (Group 118, CG-14)", () => {
+  // A heredoc is always unjudged ("heredoc present"); the pins read the REASON. A fully CRLF heredoc: the delimiter carries the CR and every
+  // terminator line carries it too, consistent in both dialects, so it is the plain heredoc admission and not the CR error.
+  const reasonOf = (cmd) => parseCommand(cmd).findings[0].reason;
+  assert.equal(reasonOf(BSC('cat <<EOF<CR><NL>x<CR><NL>EOF<CR><NL>')), 'heredoc present');
+  // An LF delimiter, a CRLF terminator, a later LF terminator: MSYS ends the body at the CRLF line, GNU at the last one, so the rm after
+  // the first is run by MSYS and is body text to GNU.
+  const mixed = parseCommand(BSC('cat <<EOF<NL>x<NL>EOF<CR><NL>rm -rf build<NL>EOF<NL>'));
+  assert.equal(mixed.verdict, 'OUT_OF_SCOPE');
+  assert.equal(mixed.findings[0].kind, 'unjudged');
+  assert.notEqual(mixed.findings[0].reason, 'heredoc present');
+  // Plain LF heredocs are untouched.
+  assert.equal(reasonOf('cat <<EOF\nx\nEOF\n'), 'heredoc present');
+});
+
+// GNU leg for CG-14: what GNU bash does with the H6 witnesses, found by CAPABILITY (a CR kept in a variable), a visible skip on MSYS.
+// Same fixture rails as Group 117's leg (temp root under os.tmpdir() asserted, no GIT_*, a killing timeout, a narrow registered teardown).
+test('GNU bash keeps the CR: no witness it runs is NO_MATCH, and rm -rf build<CR><NL> removes build<CR> and leaves build, both named by the parser (Group 118, GNU leg)', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg18-gnu-'));
+  t.after(() => {
+    if (fs.realpathSync.native(dir).startsWith(fs.realpathSync.native(os.tmpdir()) + path.sep)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  assert.ok(fs.existsSync(dir) && fs.realpathSync.native(dir).startsWith(fs.realpathSync.native(os.tmpdir()) + path.sep), 'fixture folder under os.tmpdir()');
+  fs.writeFileSync(path.join(dir, 'probe.sh'), 'v=a\rb\necho ${#v}\n');
+  const p = bashRun(path.join(dir, 'probe.sh'), dir);
+  if (p.error || p.status !== 0 || p.stdout.trim() !== '3') {
+    t.skip('this bash does not keep a CR as a character (printed ' + JSON.stringify(p.error ? String(p.error.code) : (p.stdout || '').trim()) + ', GNU bash prints 3): MSYS/Cygwin bash deletes it');
+    return;
+  }
+  // Rows GNU does not run an rm for (it keeps or escapes the CR, so the verb is not rm): the guard below stays as the safety net, and a
+  // row where GNU DID remove the directory must not read NO_MATCH. Honest limit: on GNU none of these rows reaches rm, so the guard is idle.
+  const rows = [...H6_WITNESSES, BSC('r<BS><CR><NL>m -rf build')];
+  for (const [k, cmd] of rows.entries()) {
+    fs.rmSync(path.join(dir, 'build'), { recursive: true, force: true });
+    fs.mkdirSync(path.join(dir, 'build'));
+    fs.writeFileSync(path.join(dir, 'w' + k + '.sh'), cmd + '\n');
+    bashRun(path.join(dir, 'w' + k + '.sh'), dir);
+    const ran = !fs.existsSync(path.join(dir, 'build'));
+    if (ran) assert.notEqual(verdictOf(cmd), 'NO_MATCH', 'GNU bash ran the rm: ' + JSON.stringify(cmd));
+  }
+  // The positive row GNU DOES run (L2): the CRLF target is `build<CR>` to GNU, so against a fixture holding BOTH directories GNU removes
+  // the one named with the CR and leaves `build`. A CR in a directory name is legal on POSIX, and the fixture lives only in this folder.
+  const crName = 'build\r';
+  fs.rmSync(path.join(dir, 'build'), { recursive: true, force: true });
+  fs.mkdirSync(path.join(dir, 'build'));
+  fs.mkdirSync(path.join(dir, crName));
+  const crlf = BSC('rm -rf build<CR><NL>');
+  fs.writeFileSync(path.join(dir, 'crlf.sh'), crlf);
+  bashRun(path.join(dir, 'crlf.sh'), dir);
+  assert.equal(fs.existsSync(path.join(dir, crName)), false, 'GNU ran the rm: build<CR> is gone');
+  assert.equal(fs.existsSync(path.join(dir, 'build')), true, 'GNU left build standing');
+  // The parser names the directory GNU removed (build<CR>) beside the MSYS reading (build): never NO_MATCH where GNU ran an rm.
+  const r = parseCommand(crlf);
+  assert.equal(r.verdict, 'DESTRUCTION');
+  assert.ok(r.findings.some((x) => x.target === crName), 'the parser names build<CR>');
+  assert.ok(r.findings.some((x) => x.target === 'build'), 'the parser names build');
+});
+
+// 29a. The parser's work and output stay proportional to the length of the
+// command line it reads. Test names describe the behaviour only.
+
+test('bounds the mv destination set to the command length, admitting the excess as unjudged', () => {
+  // A realistic batch stays exact: 30 sources of five or six characters into a 65-character directory.
+  const realisticDirectory = ('C:/Users/someone/source/repos/project/archive/2026-10/').padEnd(65, 'x');
+  const realisticSources = Array.from({ length: 30 }, (_, i) => 'a' + i + '.js');
+  const realistic = [
+    ['mv', '-t', realisticDirectory, ...realisticSources].join(' '),
+    ['mv', ...realisticSources, realisticDirectory].join(' '),
+  ];
+  for (const cmd of realistic) {
+    const r = parseCommand(cmd);
+    assert.equal(r.verdict, 'DESTRUCTION', 'a realistic batch keeps its exact verdict: ' + cmd.slice(0, 12));
+    assert.equal(r.findings.length, 30, 'and one target per source');
+  }
+  const directory = 'd'.repeat(2000);
+  const sources = Array.from({ length: 50 }, (_, i) => 's' + i);
+  const forms = [
+    ['mv', '-t', directory, ...sources].join(' '),
+    ['mv', ...sources, directory].join(' '),
+  ];
+  for (const cmd of forms) {
+    assert.equal(verdictOf(cmd), 'OUT_OF_SCOPE', 'an expansion past the budget is admitted: ' + cmd.slice(0, 12));
+    assert.equal(kindOf(cmd), 'unjudged', 'the admission is counted as unjudged, never silent');
+  }
+  assert.equal(verdictOf('mv -t /tmp a b'), 'DESTRUCTION', 'a short destination set keeps its verdict');
+});
+
+// Fixed allowance, in words, for the work around the secondary walk. It keeps the bound a count
+// of copied words, never a clock, and is far below the quadratic totals this test exists to catch.
+const SECONDARY_WALK_SLACK_WORDS = 1000;
+
+test('parses a long run of unrecognised words with secondary-walk work linear in its length', () => {
+  const runOf = (n) => 'sudo frob ' + Array.from({ length: n }, () => 'x').join(' ');
+  const copiedWords = (n) => {
+    _resetWorkCountForTests();
+    assert.equal(verdictOf(runOf(n)), 'NO_MATCH', 'the run is not a destroyer');
+    return _workCountForTests('secondaryWords');
+  };
+  const small = copiedWords(8000);
+  const large = copiedWords(16000);
+  assert.ok(
+    large <= 2 * small + SECONDARY_WALK_SLACK_WORDS,
+    `doubling the run may at most double the words copied (small ${small}, large ${large})`,
+  );
+});
+
+test('the for-do lookahead inspects each word a bounded number of times, so its work is linear in a chain of for x do', () => {
+  // CG-17: a lookahead that restarted from word 0 rescanned every consumed word, so its work grew with the square of the chain.
+  const FOR_LOOKAHEAD_SLACK_WORDS = 8;
+  const chain = (n) => 'for x do '.repeat(n) + 'rm -rf build';
+  const visits = (n) => {
+    _resetWorkCountForTests();
+    parseCommand(chain(n));
+    return _workCountForTests('forLookaheadWords');
+  };
+  const small = visits(200);
+  const large = visits(400);
+  assert.ok(small > 0, 'the lookahead runs on a chain of for x do');
+  assert.ok(
+    large <= 2 * small + FOR_LOOKAHEAD_SLACK_WORDS,
+    `doubling the chain may at most double the lookahead's word visits (small ${small}, large ${large})`,
+  );
+});
+
+test('a chain of for x do ending in rm -rf build keeps its DESTRUCTION verdict at every length', () => {
+  for (const n of [1, 2, 3]) {
+    const r = parseCommand('for x do '.repeat(n) + 'rm -rf build');
+    assert.equal(r.verdict, 'DESTRUCTION', `length ${n}`);
+    assert.deepEqual(
+      r.findings,
+      [{ verdict: 'DESTRUCTION', verb: 'rm', target: 'build', conditional: false }],
+      `length ${n}`,
+    );
+  }
+});
+
+// CG-T5: these two answer only through the secondary walk's classify path (after the 29a filter), so the walk must reach it.
+test('sudo frob npx rimraf dist is OUT_OF_SCOPE as an unrouted destroyer, through the secondary walk', () => {
+  assert.deepEqual(parseCommand('sudo frob npx rimraf dist'), {
+    verdict: 'OUT_OF_SCOPE',
+    findings: [{ verdict: 'OUT_OF_SCOPE', reason: 'npx rimraf is a direct destroyer this parser does not route', kind: 'unrouted' }],
+  });
+});
+
+test('sudo frob make clean is OUT_OF_SCOPE as a declared scope boundary, through the secondary walk', () => {
+  assert.deepEqual(parseCommand('sudo frob make clean'), {
+    verdict: 'OUT_OF_SCOPE',
+    findings: [{ verdict: 'OUT_OF_SCOPE', reason: 'make target may run arbitrary destructive rules', kind: 'declared' }],
+  });
 });

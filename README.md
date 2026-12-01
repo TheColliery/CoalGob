@@ -56,9 +56,9 @@ do would turn CoalGob into a general command classifier instead of a destruction
   anything today. Each absence and the trigger it is owed at is recorded in
   [CHANGELOG.md](CHANGELOG.md).
 
-- **Install:** N/A. Nothing installs. There is no plugin, skill or hook yet; the engine runs from a clone as `node scripts/test.mjs`.
+- **Install:** N/A. Nothing installs. There is no plugin, skill or hook yet. The engine is a library (`scripts/lib/parser.mjs`); its test suite runs from a clone as `node scripts/test.mjs`.
 - **Commands:** N/A. No command, skill or hook ships, so there is none to invoke.
-- **Configure:** N/A. No hook reads configuration yet; the config key set is owed with the first hook (see CHANGELOG).
+- **Configure:** N/A. No hook reads configuration yet; `platform-configs/` is owed with the first hook ([CHANGELOG.md](CHANGELOG.md), Deliberately absent).
 - **Permissions:** N/A. There is no hook, skill or agent to hold a permission. The engine never executes a command, reads a file or opens a connection.
 - **Benchmark:** N/A. No benchmark is published; the classifier's measured ceiling is under [Known ceiling](#known-ceiling).
 

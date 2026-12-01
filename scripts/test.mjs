@@ -34,6 +34,7 @@ const TEST_FILES = [
   'lib/git-env-census.test.mjs',
   'git-spawn-census.test.mjs',
   'front-door-links.test.mjs',
+  'lib/link-check.test.mjs',
 ];
 
 const HEAP_MB = 2048;

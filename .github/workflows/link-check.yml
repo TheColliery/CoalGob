@@ -1,0 +1,50 @@
+name: link-check
+
+# NO paths: filter. A workflow skipped by path filtering leaves its checks "Pending" and blocks a PR that requires them (ci.yml's
+# own named divergence, CWK-058). This job runs in seconds, so the filter is not worth the pending-check risk.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# cancel-in-progress TRUE: this workflow reads files and publishes nothing, so a superseded run leaves nothing half-done behind.
+concurrency:
+  group: link-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5 # a read-only scan of seven tracked markdown files; the room re-sizes it from its own measured run
+    steps:
+      # persist-credentials: false. This job never pushes (`contents: read` above), so the checkout token has no use once
+      # the checkout completes, and leaving it in .git/config would let the repository code this job runs read it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # A real gate, never a report-only step. The engine sets process.exitCode on any finding, and the step runs it bare.
+      #
+      # SCOPE: every TRACKED .md file, excluding plugin/ (the GENERATED dist copy, which would double-report every finding its
+      # source already caught) and scripts/fixtures/ (the engine's own planted-defect fixtures, which its unit tests assert
+      # against and which this gate would therefore fail by design).
+      #
+      # NUL-DELIMITED ARRAY, not a word-split plain variable: git ls-files -z + grep -z + mapfile -d '' carries every path through as ONE
+      # element whatever its bytes, so "docs/User Guide.md" stays one argument. mapfile reads from a process substitution, whose
+      # exit status set -e does not inspect, so the empty-array guard below is reachable.
+      #
+      # FAILS CLOSED ON AN EMPTY LIST: if the scope filter ever yields nothing (a layout change moves every doc under an excluded
+      # prefix), the step exits 1 before the engine runs, rather than reporting a clean pass over zero files.
+      - run: |
+          mapfile -d '' -t files < <(git ls-files -z '*.md' | grep -zv '^plugin/' | grep -zv '^scripts/fixtures/')
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::link-check found NO markdown files to scan -- the scope filter is broken, not the tree"
+            exit 1
+          fi
+          node scripts/lib/link-check.mjs "${files[@]}"

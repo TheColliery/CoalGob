@@ -1565,9 +1565,11 @@ function isRecursiveRemoval(verbLower, args) {
     const v = w.value;
     if (!endOptions && v === '--') { endOptions = true; continue; }
     if (endOptions) continue;
-    if (verbLower === 'rm' && (v === '--recursive' || /^-[A-Za-z]*[rR][A-Za-z]*$/.test(v))) return true;
+    // GNU getopt takes any unique prefix of a long option; rm's only long option starting with r is --recursive.
+    if (verbLower === 'rm' && ((v.length >= 3 && '--recursive'.startsWith(v)) || /^-[A-Za-z]*[rR][A-Za-z]*$/.test(v))) return true;
     if ((verbLower === 'del' || verbLower === 'rmdir') && v.toLowerCase().split(':')[0] === '/s') return true;
-    if ((verbLower === 'remove-item' || verbLower === 'rmdir') && isPsRecurseFlag(v)) {
+    // del is the PowerShell alias of Remove-Item, so the same -Recurse switch applies to it.
+    if ((verbLower === 'remove-item' || verbLower === 'rmdir' || verbLower === 'del') && isPsRecurseFlag(v)) {
       const colon = v.indexOf(':');
       if (colon === -1 || SWITCH_TRUE_VALUES.has(v.slice(colon + 1).toLowerCase())) return true;
     }

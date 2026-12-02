@@ -67,3 +67,48 @@ test('recursion flag: a multi-target rm -rf reads true on every finding', () => 
   assert.equal(r.findings.length, 2);
   assert.ok(r.findings.every((f) => f.recursive === true));
 });
+
+// 35a item 2 follow-up (A3): GNU long options accept any unique prefix. rm's long options that start with r: only --recursive.
+test('recursion flag (A3): rm --r (a unique prefix of --recursive) reads true', () => {
+  assert.equal(recursiveOf('rm --r build'), true);
+});
+
+test('recursion flag (A3): rm --re (a unique prefix of --recursive) reads true', () => {
+  assert.equal(recursiveOf('rm --re build'), true);
+});
+
+test('recursion flag (A3): rm --rec (a unique prefix of --recursive) reads true', () => {
+  assert.equal(recursiveOf('rm --rec build'), true);
+});
+
+test('recursion flag (A3): rm --recur (a unique prefix of --recursive) reads true', () => {
+  assert.equal(recursiveOf('rm --recur build'), true);
+});
+
+test('recursion flag (A3): rm --recursiv (a unique prefix of --recursive) reads true', () => {
+  assert.equal(recursiveOf('rm --recursiv build'), true);
+});
+
+test('recursion flag (A3): rm --d (a prefix of --dir, which removes only an empty folder) reads false', () => {
+  assert.equal(recursiveOf('rm --d build'), false);
+});
+
+// 35a item 2 follow-up (A3): del is the PowerShell alias of Remove-Item, so its -Recurse switch and unique prefixes count as a recursion.
+test('recursion flag (A3): del -Recurse (PowerShell -Recurse on the del alias) reads true, and the inner target is kept', () => {
+  const full = parseCommand('del -Recurse build');
+  assert.equal(full.verdict, 'DESTRUCTION');
+  assert.equal(full.findings[0].target, 'build');
+  assert.equal(full.findings[0].recursive, true);
+});
+
+test('recursion flag (A3): del -Rec (a unique prefix of -Recurse) reads true', () => {
+  assert.equal(recursiveOf('del -Rec build'), true);
+});
+
+test('recursion flag (A3): del -r (a unique prefix of -Recurse) reads true', () => {
+  assert.equal(recursiveOf('del -r build'), true);
+});
+
+test('recursion flag (A3): del -Recurse:$false is not a recursion and reads false', () => {
+  assert.equal(recursiveOf('del -Recurse:$false build'), false);
+});

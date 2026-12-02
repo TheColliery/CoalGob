@@ -2,11 +2,23 @@
 
 All notable changes to CoalGob are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
-## [Unreleased]
+## [0.1.0-beta.5] - 2026-12-02
+
+The engine reads wsl, case arms and backslash targets
+
+### Added
+
+- Every destruction finding carries `recursive`, true when the removal takes a folder's contents (`rm -r`, `rm -rf`, cmd `/s`, PowerShell `-Recurse`), so a non-recursive removal of a folder is no longer read as recursive (`scripts/lib/parser-breadth-recursion.test.mjs`).
+- A command inside a `case` arm is judged; its pattern is not evaluated (`scripts/lib/parser-breadth-case.test.mjs`).
+- `wsl` and `wsl.exe` are opened: a delete passed through them is judged with its inner target, and `wsl.exe bash -lc '...'` is answered as the same `bash -c` string run directly (`scripts/lib/parser-breadth-wsl.test.mjs`).
 
 ### Changed
 
 - The command classifier's work is bounded by the length of the command it reads for the shapes SECURITY.md names under Structural Safety. An `mv` whose destination set would expand past the larger of eight times the total length of its arguments, flags included, and 65,536 characters returns `OUT_OF_SCOPE` with `kind: unjudged` instead of one `DESTRUCTION` per source; a long run of unrecognised words after a prefix is read with work linear in its length; a chain of `for x do` links searches each `do` from the next word, so its work is linear in the chain's length. A long run of names the classifier inspects but does not route, behind a prefix, still costs work that grows faster than the command's length; its verdict is unchanged, and SECURITY.md names it. Every other verdict is unchanged (`scripts/lib/parser.test.mjs`: `bounds the mv destination set to the command length, admitting the excess as unjudged`, `parses a long run of unrecognised words with secondary-walk work linear in its length`, and `the for-do lookahead inspects each word a bounded number of times, so its work is linear in a chain of for x do`).
+
+### Fixed
+
+- A PowerShell or cmd target keeps its backslashes: `Remove-Item -Recurse \\server\share\`, `rd /s /q` and `rmdir /s` on a UNC path are destructions with the target as written, and `del` keeps the backslashes of its target (`scripts/lib/parser-breadth-backslash.test.mjs`). A POSIX verb still reads a backslash as an escape.
 
 ## [0.1.0-beta.4] - 2026-10-17
 

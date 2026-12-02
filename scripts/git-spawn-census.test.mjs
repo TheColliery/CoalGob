@@ -1,6 +1,6 @@
 // The room's git-spawn census (UMB-456 (2), 09a, narrowed at 09b): every `git` child a script of this room spawns takes its environment from the canon rule in
 // scripts/lib/git-env-census.mjs, adopted by blob id; this file is the room's half: the real scripts/**/*.mjs tree, the room's pin, nothing else.
-// The room's env builder is scripts/lib/git-env.mjs: the git helpers (git-probes.mjs, link-check.mjs) import gitEnv from it, and the scan below reads
+// The room's env builder is scripts/lib/git-env.mjs: git-probes.mjs imports gitEnv from it, and so does link-check.test.mjs, and the scan below reads
 // those spawns as safe. A spawn that imports a gitEnv from nowhere is still a finding. A pin is { rel, blob, why } and matches only while the file's blob id equals `blob`, so any edit re-arms the census on that file.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,5 +1,4 @@
-// Dev-only test helper: the removal of a temp project that ran git. Nothing under scripts/ ships: this room's plugin/ dist is built from skills, hooks,
-// commands, agents, plugin.json and the plugin README, and the shipped code never imports this file.
+// Dev-only test helper: the removal of a temp project that ran git. The engine never imports it; only the tests do.
 //
 // THE CLASS. Windows refuses to remove a directory a live process holds as its cwd. When spawnSync kills Git for Windows' launcher (cmd\git.exe) on a timeout,
 // on ENOBUFS, or on a stdin error, the real git.exe the launcher started lives on with its cwd inside the test project, and spawnSync cannot wait for a

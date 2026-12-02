@@ -39,6 +39,7 @@ const TEST_FILES = [
   'lib/test-teardown.test.mjs',
   'lib/parser-breadth-backslash.test.mjs',
   'lib/parser-breadth-recursion.test.mjs',
+  'lib/parser-breadth-wsl.test.mjs',
 ];
 
 const HEAP_MB = 2048;

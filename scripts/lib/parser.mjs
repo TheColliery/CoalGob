@@ -96,7 +96,7 @@ const DESTRUCTION_VERBS = new Set([
 ]);
 
 const PREFIX_VERBS = new Set([
-  'sudo', 'env', 'nice', 'time', 'command', 'nohup', 'setsid', 'stdbuf', 'doas', 'ionice', 'exec',
+  'sudo', 'env', 'nice', 'time', 'command', 'nohup', 'setsid', 'stdbuf', 'doas', 'ionice', 'exec', 'wsl',
 ]);
 // CITED SOURCE: `compgen -k`, RUN live on this host's bash (board #28
 // residue, defence round 10) - bash's reserved-word list in full: if,
@@ -375,11 +375,29 @@ function skipStdbufFlags(words, startIdx) {
 // `skipTimeoutFlags` inline for a different reason (it also needs to
 // look for DURATION_RE immediately after), so it never reaches this
 // table at all.
+// 35a (card BB-678 (d)): wsl's own option grammar, read from `wsl.exe --help` on this box (the only source read for it; Microsoft
+// Learn's `wsl` reference was NOT read). --exec/-e and -- end the options, and the command line starts after them; the value-taking options take the next word; every
+// other option is a flag. The first word that is none of these starts the command line, which the walk then judges like any command.
+const WSL_VALUE_FLAGS = new Set(['--cd', '--distribution', '-d', '--distribution-id', '--user', '-u', '--shell-type']);
+
+function skipWslFlags(words, startIdx) {
+  let i = startIdx;
+  while (i < words.length) {
+    const w = words[i].value;
+    if (w === '--' || w === '--exec' || w === '-e') return i + 1;
+    if (WSL_VALUE_FLAGS.has(w)) { i += 2; continue; }
+    if (isFlagShaped(w)) { i += 1; continue; }
+    break;
+  }
+  return i;
+}
+
 const PREFIX_FLAG_SKIPPERS = {
   sudo: skipSudoFlags,
   nice: skipNiceFlags,
   env: skipEnvFlags,
   stdbuf: skipStdbufFlags,
+  wsl: skipWslFlags,
 };
 
 // The structural fix: a walk that keeps advancing until it finds a token

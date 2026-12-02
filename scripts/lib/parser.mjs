@@ -375,7 +375,7 @@ function skipStdbufFlags(words, startIdx) {
 // `skipTimeoutFlags` inline for a different reason (it also needs to
 // look for DURATION_RE immediately after), so it never reaches this
 // table at all.
-// 35a (card BB-678 (d)): wsl's own option grammar, read from `wsl.exe --help` on this box (the only source read for it; Microsoft
+// wsl's own option grammar, read from `wsl.exe --help` on this box (the only source read for it; Microsoft
 // Learn's `wsl` reference was NOT read). --exec/-e and -- end the options, and the command line starts after them; the value-taking options take the next word; every
 // other option is a flag. The first word that is none of these starts the command line, which the walk then judges like any command.
 const WSL_VALUE_FLAGS = new Set(['--cd', '--distribution', '-d', '--distribution-id', '--user', '-u', '--shell-type']);
@@ -1474,7 +1474,7 @@ function isValueTakingFlag(verbLower, value) {
 // makes for its own branches. Extraction, if ever warranted, rides the
 // same future unit as the file-header's own deferred split - not done
 // piecemeal here.
-// 35a (breadth row D3): which verbs read a word as a Windows path. Decided by the command's own verb and its switches, never by
+// Which verbs read a word as a Windows path. Decided by the command's own verb and its switches, never by
 // process.platform: Remove-Item (PowerShell), del and erase (cmd only), rd (cmd only), and rmdir when it carries a cmd switch or a
 // PowerShell -Recurse flag. Every other verb reads POSIX quoting, and a backslash there stays an escape.
 function windowsShellVerb(verb, verbLower, args) {
@@ -1556,7 +1556,7 @@ function analyzeDestructionVerb(verbLower, args, precededByPipe, winShell = fals
   };
 }
 
-// 35a (breadth rows P3, H6, F6): does this removal take a folder's contents? Keyed on what the command asks for, never on the verb
+// Does this removal take a folder's contents? Keyed on what the command asks for, never on the verb
 // name: rm -r/-R/-rf/-fr/--recursive; a cmd /s switch (rmdir, rd, del); a PowerShell -Recurse flag (Remove-Item, rmdir), by unique-prefix
 // abbreviation, true unless its colon value is false. A POSIX rmdir removes only an empty folder, so it reads false.
 function isRecursiveRemoval(verbLower, args) {
@@ -1604,7 +1604,7 @@ function unjudgedConstruct(heredoc, fdOutOfScope) {
 // additions. Same deferral as the file-header declaration - a lookup-
 // table extraction is future work, not this round's.
 function classifyVerb(verb, verbLower, args, heredoc, fdOutOfScope, precededByPipe, inlineVersionControl) {
-  // 35a (breadth row D3): a UNC word with a trailing separator is a path only for a Windows-shell verb. Every other verb keeps the
+  // A UNC word with a trailing separator is a path only for a Windows-shell verb. Every other verb keeps the
   // unjudged reading the tokenizer used to give it (a trailing backslash is an error in bash).
   const winShell = windowsShellVerb(verb, verbLower, args);
   if (!winShell && args.some((w) => w.trailingBackslash)) {
@@ -1982,7 +1982,7 @@ function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe) {
     return { verdict: 'NO_MATCH' };
   }
 
-  // 35a (D3): a UNC word with a trailing separator in COMMAND position names no verb this parser judges; it keeps the unjudged reading.
+  // A UNC word with a trailing separator in COMMAND position names no verb this parser judges; it keeps the unjudged reading.
   if (words[0].trailingBackslash) return { verdict: 'OUT_OF_SCOPE', reason: 'trailing backslash at end of command', kind: KIND_UNJUDGED };
   const first = words[0].value;
   if (first === '{' || first.startsWith('(') || first.startsWith('$(') || first.startsWith('`')) {
@@ -2088,7 +2088,7 @@ function withMsysTarget(finding) {
   return msys === '' ? [finding] : [finding, { ...finding, target: msys }];
 }
 
-// Output contract (35a): every DESTRUCTION finding carries `recursive` (boolean): true when the removal takes a folder's contents
+// Output contract: every DESTRUCTION finding carries `recursive` (boolean): true when the removal takes a folder's contents
 // (rm -r/-R/-rf/--recursive, a cmd /s switch, a PowerShell -Recurse flag), false otherwise. Redirect truncation, mv and Move-Item
 // findings are false. An OUT_OF_SCOPE or NO_MATCH finding carries no `recursive`.
 export function parseCommand(input) {

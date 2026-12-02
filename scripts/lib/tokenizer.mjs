@@ -400,7 +400,7 @@ export function tokenize(input) {
     // backslash escapes.
     let value = '';
     const startI = i;
-    // 35a (breadth row D3): a word that opens with a UNC share prefix (\server...) can carry a trailing separator. Bash reads a
+    // A word that opens with a UNC share prefix (\server...) can carry a trailing separator. Bash reads a
     // trailing backslash as an error; a PowerShell or cmd verb reads it as the path's own separator, so the word is flagged here and
     // the verb decides (classifyVerb). The raw source text is kept beside the cooked value for the Windows reading.
     let trailingBackslash = false;

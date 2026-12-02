@@ -4,12 +4,11 @@ All notable changes to CoalGob are documented here. Format follows [Keep a Chang
 
 ## [0.1.0-beta.5] - 2026-12-02
 
-The engine reads wsl, case arms and backslash targets
+The engine reads wsl, backslash targets and recursive removals
 
 ### Added
 
-- Every destruction finding carries `recursive`, true when the removal takes a folder's contents (`rm -r`, `rm -rf`, cmd `/s`, PowerShell `-Recurse`), so a non-recursive removal of a folder is no longer read as recursive (`scripts/lib/parser-breadth-recursion.test.mjs`).
-- A command inside a `case` arm is judged; its pattern is not evaluated (`scripts/lib/parser-breadth-case.test.mjs`).
+- Every destruction finding carries `recursive`, true when the removal takes a folder's contents (`rm -r`, `rm -rf`, cmd `/s`, PowerShell `-Recurse`; `scripts/lib/parser-breadth-recursion.test.mjs`).
 - `wsl` and `wsl.exe` are opened: a delete passed through them is judged with its inner target, and `wsl.exe bash -lc '...'` is answered as the same `bash -c` string run directly (`scripts/lib/parser-breadth-wsl.test.mjs`).
 
 ### Changed

@@ -120,6 +120,10 @@ CoalGob does not claim its classifier is complete, and it measures how far from 
 are counts only; the detail is withheld on purpose, because a guard's own list of where it misses is a
 map for whoever wants to get past it.
 
+The engine reads four more shapes than it did at `0.1.0-beta.4`, each pinned by a test in `scripts/lib/`: a PowerShell or cmd target keeps its backslashes (`Remove-Item`, `del`, `rd`, and `rmdir` with a cmd switch or `-Recurse`); every destruction says whether its removal takes a folder's contents (the `recursive` field); a command inside a `case` arm is judged, and its pattern is not; and `wsl` and `wsl.exe` are opened, so a delete passed through them is judged with its inner target. `wsl.exe bash -lc '...'` is answered exactly as the same `bash -c` string run directly, which is `OUT_OF_SCOPE` declared.
+
+**No breadth guard exists.** Nothing refuses a wide target such as a home folder, a drive root or a repository root. There is no interception hook, and the breadth rules are design input only.
+
 - **A predicate-site audit** (2026-08-05) covered **23 predicates**—rules the parser applies at more
   than one place—across **61 call sites**, and found **18 sites** where a rule was applied correctly
   at one place and not at its sibling. **17 of the 18 are closed; 1 remains open.** The audit is a

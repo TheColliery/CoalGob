@@ -1526,15 +1526,35 @@ function analyzeDestructionVerb(verbLower, args, precededByPipe, winShell = fals
     // exists upstream of the pipe, outside this segment - so this finding
     // carries no `target` at all (unchanged from before Set Y1).
     if (verbLower === 'remove-item' && precededByPipe) {
-      return { verdict: 'DESTRUCTION', findings: [{ verb: verbLower, conditional: true }] };
+      return { verdict: 'DESTRUCTION', findings: [{ verb: verbLower, conditional: true, recursive: isRecursiveRemoval(verbLower, args) }] };
     }
     // No operand at all - nothing for this verb to destroy.
     return { verdict: 'NO_MATCH' };
   }
+  const recursive = isRecursiveRemoval(verbLower, args);
   return {
     verdict: 'DESTRUCTION',
-    findings: targets.map((target) => ({ verb: verbLower, target, conditional: false })),
+    findings: targets.map((target) => ({ verb: verbLower, target, conditional: false, recursive })),
   };
+}
+
+// 35a (breadth rows P3, H6, F6): does this removal take a folder's contents? Keyed on what the command asks for, never on the verb
+// name: rm -r/-R/-rf/-fr/--recursive; a cmd /s switch (rmdir, rd, del); a PowerShell -Recurse flag (Remove-Item, rmdir), by unique-prefix
+// abbreviation, true unless its colon value is false. A POSIX rmdir removes only an empty folder, so it reads false.
+function isRecursiveRemoval(verbLower, args) {
+  let endOptions = false;
+  for (const w of args) {
+    const v = w.value;
+    if (!endOptions && v === '--') { endOptions = true; continue; }
+    if (endOptions) continue;
+    if (verbLower === 'rm' && (v === '--recursive' || /^-[A-Za-z]*[rR][A-Za-z]*$/.test(v))) return true;
+    if ((verbLower === 'del' || verbLower === 'rmdir') && v.toLowerCase().split(':')[0] === '/s') return true;
+    if ((verbLower === 'remove-item' || verbLower === 'rmdir') && isPsRecurseFlag(v)) {
+      const colon = v.indexOf(':');
+      if (colon === -1 || SWITCH_TRUE_VALUES.has(v.slice(colon + 1).toLowerCase())) return true;
+    }
+  }
+  return false;
 }
 
 // Set-Content always overwrites (never appends); an empty -Value is the
@@ -2048,6 +2068,9 @@ function withMsysTarget(finding) {
   return msys === '' ? [finding] : [finding, { ...finding, target: msys }];
 }
 
+// Output contract (35a): every DESTRUCTION finding carries `recursive` (boolean): true when the removal takes a folder's contents
+// (rm -r/-R/-rf/--recursive, a cmd /s switch, a PowerShell -Recurse flag), false otherwise. Redirect truncation, mv and Move-Item
+// findings are false. An OUT_OF_SCOPE or NO_MATCH finding carries no `recursive`.
 export function parseCommand(input) {
   if (typeof input !== 'string') {
     return { verdict: 'OUT_OF_SCOPE', findings: [{ reason: 'non-string input' }] };
@@ -2072,7 +2095,7 @@ export function parseCommand(input) {
   // never the public one.
   const destructions = results
     .filter((r) => r.verdict === 'DESTRUCTION')
-    .flatMap((r) => r.findings.map((f) => ({ verdict: 'DESTRUCTION', ...f })))
+    .flatMap((r) => r.findings.map((f) => ({ verdict: 'DESTRUCTION', recursive: false, ...f })))
     .flatMap(withMsysTarget);
   if (destructions.length > 0) return { verdict: 'DESTRUCTION', findings: destructions };
 

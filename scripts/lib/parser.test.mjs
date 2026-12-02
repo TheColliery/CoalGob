@@ -4498,7 +4498,7 @@ test('a chain of for x do ending in rm -rf build keeps its DESTRUCTION verdict a
     assert.equal(r.verdict, 'DESTRUCTION', `length ${n}`);
     assert.deepEqual(
       r.findings,
-      [{ verdict: 'DESTRUCTION', verb: 'rm', target: 'build', conditional: false }],
+      [{ verdict: 'DESTRUCTION', verb: 'rm', target: 'build', conditional: false, recursive: true }],
       `length ${n}`,
     );
   }

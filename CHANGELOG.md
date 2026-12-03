@@ -9,15 +9,15 @@ The engine reads wsl, backslash targets and recursive removals
 ### Added
 
 - Every destruction finding carries `recursive`, true when the removal takes a folder's contents (`rm -r`, `rm -rf`, cmd `/s`, PowerShell `-Recurse`; `scripts/lib/parser-breadth-recursion.test.mjs`).
-- `wsl` and `wsl.exe` are opened: a delete passed through them is judged with its inner target, and `wsl.exe bash -lc '...'` is answered as the same `bash -c` string run directly (`scripts/lib/parser-breadth-wsl.test.mjs`).
-
 ### Changed
 
 - The command classifier's work is bounded by the length of the command it reads for the shapes SECURITY.md names under Structural Safety. An `mv` whose destination set would expand past the larger of eight times the total length of its arguments, flags included, and 65,536 characters returns `OUT_OF_SCOPE` with `kind: unjudged` instead of one `DESTRUCTION` per source; a long run of unrecognised words after a prefix is read with work linear in its length; a chain of `for x do` links searches each `do` from the next word, so its work is linear in the chain's length. A long run of names the classifier inspects but does not route, behind a prefix, still costs work that grows faster than the command's length; its verdict is unchanged, and SECURITY.md names it. Every other verdict is unchanged (`scripts/lib/parser.test.mjs`: `bounds the mv destination set to the command length, admitting the excess as unjudged`, `parses a long run of unrecognised words with secondary-walk work linear in its length`, and `the for-do lookahead inspects each word a bounded number of times, so its work is linear in a chain of for x do`).
 
-### Fixed
+### Security
 
-- A PowerShell or cmd target keeps its backslashes: `Remove-Item -Recurse \\server\share\`, `rd /s /q` and `rmdir /s` on a UNC path are destructions with the target as written, and `del` keeps the backslashes of its target (`scripts/lib/parser-breadth-backslash.test.mjs`). A POSIX verb still reads a backslash as an escape.
+- A delete passed through `wsl` or `wsl.exe` read `NO_MATCH` and is now judged. With `--exec` or `-e`, the command after it is judged with its target. Without them, the words are read as the Linux shell reads them: wsl joins them and the shell splits them again, so `wsl rm -rf ~` and `wsl bash -lc 'true && rm -rf ~'` are judged as the delete they run. A shell reading is never weaker than the reading of the same words as arguments. `bash -lc '...'` run directly is still `OUT_OF_SCOPE` declared, as before (`scripts/lib/parser-breadth-wsl.test.mjs`). Affected: `v0.1.0-beta.1` through `v0.1.0-beta.4`, for `wsl rm -rf ~`, `wsl.exe rm -rf build`, `wsl.exe 'rm' '-rf' '~'` and `wsl -- rm -rf ~`, each read `NO_MATCH` by those engines.
+- A PowerShell or cmd target that begins with backslashes lost them: `Remove-Item -Recurse \\srv\share\x` read the target `\srvsharex`. The target is kept as written (`scripts/lib/parser-breadth-backslash.test.mjs`). Affected: `v0.1.0-beta.1` through `v0.1.0-beta.4`, for `Remove-Item`, `del`, `rmdir` and `rd`. A POSIX verb still reads a backslash as an escape.
+- Not fixed in this release; the class is named and the input is withheld. A heredoc with no command word whose terminator line holds an interior carriage return reads `NO_MATCH`, while MSYS bash ends that heredoc at that line and runs the line after it. Affected: `v0.1.0-beta.4`, per the internal review record; not re-measured on each tag for this release.
 
 ## [0.1.0-beta.4] - 2026-10-17
 

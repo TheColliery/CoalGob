@@ -1,8 +1,8 @@
 name: Dependabot auto-merge
 
 # Auto-merge Dependabot PATCH/MINOR bumps AFTER the required checks pass, for the
-# maintainer's bot ONLY. A ruleset on `main` (require all-green + analyze, bypass
-# the owner) makes `--auto` WAIT for CI+CodeQL — without it `--auto` would merge
+# maintainer's bot ONLY. A ruleset on `main` (require all-green, analyze (javascript)
+# and check, bypass the owner) makes `--auto` WAIT for CI+CodeQL — without it `--auto` would merge
 # immediately, so the ruleset is load-bearing, not optional. A red check leaves the
 # PR open (the dependabot.yml `assignees` then notifies the maintainer). MAJOR bumps
 # are never auto-merged (a human reviews the breaking change). Only `dependabot[bot]`

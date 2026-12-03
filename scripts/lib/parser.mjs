@@ -378,19 +378,25 @@ function skipStdbufFlags(words, startIdx) {
 // wsl's own option grammar, read from `wsl.exe --help` on this box (the only source read for it; Microsoft
 // Learn's `wsl` reference was NOT read). --exec/-e and -- end the options, and the command line starts after them; the value-taking options take the next word; every
 // other option is a flag. The first word that is none of these starts the command line, which the walk then judges like any command.
+// A non-exec command line is also read as the Linux shell reads its joined words (wslShellReading); the stronger reading stands.
 const WSL_VALUE_FLAGS = new Set(['--cd', '--distribution', '-d', '--distribution-id', '--user', '-u', '--shell-type']);
 
-function skipWslFlags(words, startIdx) {
+// 36a C1 (I5 D1): `exec` is true only for --exec/-e, whose remaining words are argv. A `--` line, and a line with no
+// option, is a command line the default Linux shell reads again after wsl joins it (wsl.exe --help), so it is `exec: false`.
+function wslCommandLine(words, startIdx) {
   let i = startIdx;
   while (i < words.length) {
     const w = words[i].value;
-    if (w === '--' || w === '--exec' || w === '-e') return i + 1;
+    if (w === '--exec' || w === '-e') return { exec: true, index: i + 1 };
+    if (w === '--') return { exec: false, index: i + 1 };
     if (WSL_VALUE_FLAGS.has(w)) { i += 2; continue; }
     if (isFlagShaped(w)) { i += 1; continue; }
     break;
   }
-  return i;
+  return { exec: false, index: i };
 }
+
+function skipWslFlags(words, startIdx) { return wslCommandLine(words, startIdx).index; }
 
 const PREFIX_FLAG_SKIPPERS = {
   sudo: skipSudoFlags,
@@ -590,6 +596,8 @@ function resolveVerb(words) {
   let consumedPrefix = idx > 0;
   let lastPrefixVerb = null;
   let envSplitString = false;
+  // 36a C1: the word index where the last wsl's shell command line starts, or -1 (no wsl, or an --exec/-e argv line).
+  let wslShellFrom = -1;
   while (idx < words.length) {
     // Normalized the SAME way `verbAt` already normalizes every
     // CANDIDATE verb (basenameOf + stripExeExtension) - a path-
@@ -623,6 +631,10 @@ function resolveVerb(words) {
       // between it and a FURTHER chained prefix verb broke the chain
       // before this loop ever got a chance to see the next prefix.
       if (wLower === 'env' && envFlagsHaveSplitString(words, idx)) envSplitString = true;
+      if (wLower === 'wsl') {
+        const line = wslCommandLine(words, idx);
+        wslShellFrom = line.exec ? -1 : line.index;
+      }
       const skipper = PREFIX_FLAG_SKIPPERS[wLower];
       if (skipper) idx = skipper(words, idx);
       continue;
@@ -692,8 +704,8 @@ function resolveVerb(words) {
     break;
   }
   // `exhausted`: the prefix chain consumed every word (`exec` with nothing after it).
-  if (idx >= words.length) return { index: words.length, consumedPrefix, lastPrefixVerb, envSplitString, exhausted: true };
-  return { index: idx, consumedPrefix, lastPrefixVerb, envSplitString, exhausted: false };
+  if (idx >= words.length) return { index: words.length, consumedPrefix, lastPrefixVerb, envSplitString, wslShellFrom, exhausted: true };
+  return { index: idx, consumedPrefix, lastPrefixVerb, envSplitString, wslShellFrom, exhausted: false };
 }
 
 // GNU getopt_long resolves any UNAMBIGUOUS PREFIX of a long option as
@@ -1881,7 +1893,8 @@ function secondaryCandidateVerdict(words, idx, heredoc, fdOutOfScope, precededBy
 
 // ponytail: 92 lines at declaration (defence round 3) - over the 50-line
 // function-length signal. Same deferral as the file-header declaration.
-function analyzeSegment(tokens, precededByPipe) {
+// nestedWsl (36a C1): true only inside a wsl command line's joined words, where a further wsl shell line is not read again.
+function analyzeSegment(tokens, precededByPipe, nestedWsl = false) {
   let heredoc = false;
   const words = [];
   const redirects = [];
@@ -1955,7 +1968,7 @@ function analyzeSegment(tokens, precededByPipe) {
   // parser can in fact read.
   const fdOutOfScope = classified.find((r) => r.kind === 'fd-out-of-scope' && !isNonFileSink(r.target));
 
-  const verbResult = resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe);
+  const verbResult = resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe, nestedWsl);
   if (redirectDestruction && verbResult.verdict === 'DESTRUCTION') {
     // Both a redirect AND a real verb destroyed something in the SAME
     // segment - both are genuine, independent at-risk paths; report
@@ -1976,7 +1989,7 @@ function analyzeSegment(tokens, precededByPipe) {
 // of only when no truncating redirect fired first. No logic changed
 // from what previously lived inline; every internal `return` here is
 // exactly what it was before extraction.
-function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe) {
+function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe, nestedWsl = false) {
   if (words.length === 0) {
     if (fdOutOfScope) return { verdict: 'OUT_OF_SCOPE', reason: `redirect ${fdOutOfScope.op} not judged`, kind: KIND_UNJUDGED };
     return { verdict: 'NO_MATCH' };
@@ -1990,7 +2003,12 @@ function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe) {
   }
 
   const resolved = resolveVerb(words);
-  const result = classifyResolved(words, resolved, heredoc, fdOutOfScope, precededByPipe);
+  const argv = classifyResolved(words, resolved, heredoc, fdOutOfScope, precededByPipe);
+  // 36a C1 (I5 D1): a non-exec wsl line is also read as the Linux shell reads its joined words; the stronger verdict
+  // stands, and the argv reading is the floor.
+  const result = resolved.wslShellFrom >= 0
+    ? strongerVerdict(argv, wslShellReading(words, resolved.wslShellFrom, nestedWsl))
+    : argv;
   // CG-6: an `env -S` string is a command line never read here, so a NO_MATCH
   // is admitted as declared; a verdict already reached (a DESTRUCTION in
   // COMMAND position, an OUT_OF_SCOPE) is never replaced - strictly additive.
@@ -1998,6 +2016,41 @@ function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe) {
     return { verdict: 'OUT_OF_SCOPE', reason: 'env -S/--split-string runs a command string not inspected', kind: KIND_DECLARED };
   }
   return result;
+}
+
+// 36a C1 (I5 D1): the SHELL reading of a non-exec wsl command line. wsl joins its remaining words with spaces and the default
+// Linux shell splits them again (wsl.exe --help), so the joined cooked values are tokenized and judged segment by segment, as the
+// shell would run them. A wsl inside such a line is not read again: one level only. Returns null for an empty line, and the
+// parser's own unjudged answer when the joined line cannot be tokenized (never NO_MATCH from wsl code).
+function wslShellReading(words, from, nestedWsl) {
+  const line = words.slice(from);
+  if (line.length === 0) return null;
+  if (nestedWsl) return { verdict: 'OUT_OF_SCOPE', reason: 'a wsl command line inside a wsl command line is not judged', kind: KIND_UNJUDGED };
+  const { tokens, errors } = tokenize(line.map((w) => w.value).join(' '));
+  if (errors.length > 0) return { verdict: 'OUT_OF_SCOPE', reason: errors[0], kind: KIND_UNJUDGED };
+  const results = splitSegments(tokens).map((seg) => analyzeSegment(seg.tokens, seg.precededByPipe, true));
+  const destructions = results.filter((r) => r.verdict === 'DESTRUCTION');
+  if (destructions.length > 0) return { verdict: 'DESTRUCTION', findings: destructions.flatMap((r) => r.findings) };
+  return results.find((r) => r.verdict === 'OUT_OF_SCOPE') || { verdict: 'NO_MATCH' };
+}
+
+const VERDICT_RANK = { DESTRUCTION: 3, OUT_OF_SCOPE: 2, NO_MATCH: 1 };
+
+// 36a C1: the stronger of the argv reading and the shell reading (null = no shell line). Two DESTRUCTION readings keep every
+// target, each finding once; at equal rank the argv reading stands, so a line both readings leave unjudged keeps its argv answer.
+function strongerVerdict(argv, shell) {
+  if (!shell) return argv;
+  if (argv.verdict === 'DESTRUCTION' && shell.verdict === 'DESTRUCTION') {
+    const seen = new Set();
+    const findings = [...argv.findings, ...shell.findings].filter((f) => {
+      const key = JSON.stringify(Object.entries(f).sort());
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return { verdict: 'DESTRUCTION', findings };
+  }
+  return VERDICT_RANK[shell.verdict] > VERDICT_RANK[argv.verdict] ? shell : argv;
 }
 
 function classifyResolved(words, resolved, heredoc, fdOutOfScope, precededByPipe) {

@@ -121,7 +121,7 @@ CoalGob does not claim its classifier is complete, and it measures how far from 
 are counts only; the detail is withheld on purpose, because a guard's own list of where it misses is a
 map for whoever wants to get past it.
 
-The engine reads three more shapes than it did at `0.1.0-beta.4`, each pinned by a test in `scripts/lib/`: a PowerShell or cmd target keeps its backslashes (`Remove-Item`, `del`, `rd`, and `rmdir` with a cmd switch or `-Recurse`); every destruction says whether its removal takes a folder's contents (the `recursive` field); and `wsl` and `wsl.exe` are opened, so a delete passed through them is judged with its inner target. `wsl.exe bash -lc '...'` is answered exactly as the same `bash -c` string run directly, which is `OUT_OF_SCOPE` declared.
+The engine reads three more shapes than it did at `0.1.0-beta.4`, each pinned by a test in `scripts/lib/`: a PowerShell or cmd target keeps its backslashes (`Remove-Item`, `del`, `rd`, and `rmdir` with a cmd switch or `-Recurse`); every destruction says whether its removal takes a folder's contents (the `recursive` field); and `wsl` and `wsl.exe` are opened. With `--exec` or `-e`, the command after them is judged with its target. Without them, the words are read as the Linux shell reads them, since wsl joins them and the shell splits them again: `wsl bash -lc 'true && rm -rf ~'` is judged as the `rm` it runs, and a shell reading is never weaker than the reading of the same words as arguments. `bash -lc '...'` run directly is still `OUT_OF_SCOPE` declared.
 
 **No breadth guard exists.** Nothing refuses a wide target such as a home folder, a drive root or a repository root. There is no interception hook, and the breadth rules are design input only.
 

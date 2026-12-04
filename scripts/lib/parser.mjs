@@ -2031,10 +2031,17 @@ function wslShellReading(words, from, nestedWsl) {
   const results = splitSegments(tokens).map((seg) => analyzeSegment(seg.tokens, seg.precededByPipe, true));
   const destructions = results.filter((r) => r.verdict === 'DESTRUCTION');
   if (destructions.length > 0) return { verdict: 'DESTRUCTION', findings: destructions.flatMap((r) => r.findings) };
-  return results.find((r) => r.verdict === 'OUT_OF_SCOPE') || { verdict: 'NO_MATCH' };
+  // 36h C2 (E2): among the out-of-scope segments the STRONGEST kind is kept, so a declared segment never hides an unjudged one.
+  const outOfScope = results.filter((r) => r.verdict === 'OUT_OF_SCOPE');
+  if (outOfScope.length === 0) return { verdict: 'NO_MATCH' };
+  return outOfScope.reduce((best, r) => (outOfScopeStrength(r) > outOfScopeStrength(best) ? r : best));
 }
 
 const VERDICT_RANK = { DESTRUCTION: 3, OUT_OF_SCOPE: 2, NO_MATCH: 1 };
+
+// 36h C2 (E2): what an out-of-scope reading asks of the hook: unjudged fires the remedy and the count, unrouted the remedy, declared nothing.
+const KIND_STRENGTH = { [KIND_UNJUDGED]: 3, [KIND_UNROUTED]: 2, [KIND_DECLARED]: 1 };
+function outOfScopeStrength(r) { return KIND_STRENGTH[r.kind] ?? 0; }
 
 // 36a C1: the stronger of the argv reading and the shell reading (null = no shell line). Two DESTRUCTION readings keep every
 // target, each finding once; at equal rank the argv reading stands, so a line both readings leave unjudged keeps its argv answer.
@@ -2050,7 +2057,11 @@ function strongerVerdict(argv, shell) {
     });
     return { verdict: 'DESTRUCTION', findings };
   }
-  return VERDICT_RANK[shell.verdict] > VERDICT_RANK[argv.verdict] ? shell : argv;
+  if (VERDICT_RANK[shell.verdict] !== VERDICT_RANK[argv.verdict]) {
+    return VERDICT_RANK[shell.verdict] > VERDICT_RANK[argv.verdict] ? shell : argv;
+  }
+  // 36h C2 (E2): at an equal OUT_OF_SCOPE rank the stronger kind wins; otherwise the argv reading stands.
+  return shell.verdict === 'OUT_OF_SCOPE' && outOfScopeStrength(shell) > outOfScopeStrength(argv) ? shell : argv;
 }
 
 function classifyResolved(words, resolved, heredoc, fdOutOfScope, precededByPipe) {

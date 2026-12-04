@@ -116,3 +116,20 @@ test('36a: a 5000-word wsl line returns a verdict without throwing, and never NO
   const input = 'wsl ' + 'x '.repeat(5000) + 'rm -rf ~';
   assert.notEqual(parseCommand(input).verdict, 'NO_MATCH');
 });
+
+// 36h C2 (E2): in a wsl line read as the shell, a segment the parser cannot judge is never hidden by a declared one. The same words
+// read directly keep the unjudged finding (I1's witness, probe2.out.txt).
+const E2_FORMS = [
+  "wsl make x ';' '$(rm -rf ~)'",
+  "wsl make x '&&' '`rm -rf ~`'",
+  "wsl xargs rm ';' '$(rm -rf ~)'",
+  "wsl find . -delete ';' '(rm -rf ~)'",
+  "wsl 'make x; $(rm -rf ~)'",
+];
+for (const input of E2_FORMS) {
+  test(`36h E2: ${input} keeps an unjudged finding, never only a declared one`, () => {
+    const r = parseCommand(input);
+    assert.notEqual(r.verdict, 'NO_MATCH');
+    assert.ok(r.findings.some((f) => f.kind === 'unjudged'), JSON.stringify(r.findings));
+  });
+}

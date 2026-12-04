@@ -378,11 +378,11 @@ function skipStdbufFlags(words, startIdx) {
 // wsl's own option grammar, read from `wsl.exe --help` on this box (the only source read for it; Microsoft
 // Learn's `wsl` reference was NOT read). --exec/-e and -- end the options, and the command line starts after them; the value-taking options take the next word; every
 // other option is a flag. The first word that is none of these starts the command line, which the walk then judges like any command.
-// A non-exec command line is also read as the Linux shell reads its joined words (wslShellReading); the stronger reading stands.
+// A non-exec command line is also read as a Linux shell line (wslShellReading); the stronger reading stands.
 const WSL_VALUE_FLAGS = new Set(['--cd', '--distribution', '-d', '--distribution-id', '--user', '-u', '--shell-type']);
 
 // `exec` is true only for --exec/-e, whose remaining words are argv. A `--` line, and a line with no
-// option, is a command line the default Linux shell reads again after wsl joins it (wsl.exe --help), so it is `exec: false`.
+// option, is a command line judged as a Linux shell line, so it is `exec: false`.
 function wslCommandLine(words, startIdx) {
   let i = startIdx;
   while (i < words.length) {
@@ -2018,9 +2018,8 @@ function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe, nested
   return result;
 }
 
-// The SHELL reading of a non-exec wsl command line. wsl joins its remaining words with spaces and the default
-// Linux shell splits them again (wsl.exe --help), so the joined cooked values are tokenized and judged segment by segment, as the
-// shell would run them. A wsl inside such a line is not read again: one level only. Returns null for an empty line, and the
+// The SHELL reading of a non-exec wsl command line: its remaining words are joined with spaces, and the joined
+// cooked values are tokenized and judged segment by segment, as a Linux shell line. A wsl inside such a line is not read again: one level only. Returns null for an empty line, and the
 // parser's own unjudged answer when the joined line cannot be tokenized (never NO_MATCH from wsl code).
 function wslShellReading(words, from, nestedWsl) {
   const line = words.slice(from);

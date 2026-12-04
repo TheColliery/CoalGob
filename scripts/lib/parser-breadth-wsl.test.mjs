@@ -1,8 +1,8 @@
 // 35a item 4 (card BB-678 (d); breadth rows W1, W1b, W2): wsl and wsl.exe are opened. A command passed straight through wsl is judged
 // with its inner target; a wsl call that runs no delete reads NO_MATCH. The option grammar is the one `wsl.exe --help` prints on this
 // box (read there; Microsoft Learn was not read): --exec/-e and -- end the options, --cd/--distribution/-d/--user/-u
-// /--distribution-id/--shell-type take a value, and everything else is a flag. A non-exec wsl command line is also read as the Linux
-// shell reads it after wsl joins its words (wsl.exe --help): the loss shape of 2026-09-24 (wsl.exe bash -lc '...') is read there, and its
+// /--distribution-id/--shell-type take a value, and everything else is a flag. A non-exec wsl command line is also judged as a Linux
+// shell line, its words joined and judged segment by segment: the loss shape of 2026-09-24 (wsl.exe bash -lc '...') is read there, and its
 // rm after && runs in the outer shell with the real $HOME. The direct bash -lc form is still a shell string and is not opened.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,7 +34,7 @@ test('W2: a wsl call that runs no delete is NO_MATCH, not refused', () => {
   assert.equal(parseCommand('wsl').verdict, 'NO_MATCH');
 });
 
-test('W1b: wsl.exe bash -lc a shell string is read as the Linux shell re-splits it: the rm after && runs in the outer shell with $HOME (the 2026-09-24 loss shape)', () => {
+test('W1b: a wsl.exe bash -lc shell string is judged as a Linux shell line: the rm after && is read with its $HOME target (the 2026-09-24 loss shape)', () => {
   const viaWsl = "wsl.exe bash -lc 'export HOME=$(mktemp -d) && rm -rf \"$HOME\"'";
   const direct = "bash -lc 'export HOME=$(mktemp -d) && rm -rf \"$HOME\"'";
   const r = parseCommand(viaWsl);
@@ -75,7 +75,7 @@ test('36a D1: sudo wsl rm -rf "$HOME" is DESTRUCTION, never weaker than b06f7a1 
   assert.equal(parseCommand('sudo wsl rm -rf "$HOME"').verdict, 'DESTRUCTION');
 });
 
-// 36a I4: the quoted forms are read as the Linux shell reads them after wsl joins them, so each is a delete, not NO_MATCH.
+// 36a I4: the quoted forms are judged as a Linux shell line, so each is a delete, not NO_MATCH.
 const I4_ROWS = ["wsl 'rm -rf ~'", 'wsl "rm -rf ~"', "wsl -- 'rm -rf ~'", "wsl -d Ubuntu 'rm -rf ~'", "wsl 'ls; rm -rf ~'", "wsl echo 'a; rm -rf ~'"];
 for (const input of I4_ROWS) {
   test(`36a I4: ${input} reads DESTRUCTION on ~ (the shell runs the joined words)`, () => {

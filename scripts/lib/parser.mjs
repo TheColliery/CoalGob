@@ -381,7 +381,7 @@ function skipStdbufFlags(words, startIdx) {
 // A non-exec command line is also read as the Linux shell reads its joined words (wslShellReading); the stronger reading stands.
 const WSL_VALUE_FLAGS = new Set(['--cd', '--distribution', '-d', '--distribution-id', '--user', '-u', '--shell-type']);
 
-// 36a C1 (I5 D1): `exec` is true only for --exec/-e, whose remaining words are argv. A `--` line, and a line with no
+// `exec` is true only for --exec/-e, whose remaining words are argv. A `--` line, and a line with no
 // option, is a command line the default Linux shell reads again after wsl joins it (wsl.exe --help), so it is `exec: false`.
 function wslCommandLine(words, startIdx) {
   let i = startIdx;
@@ -596,7 +596,7 @@ function resolveVerb(words) {
   let consumedPrefix = idx > 0;
   let lastPrefixVerb = null;
   let envSplitString = false;
-  // 36a C1: the word index where the last wsl's shell command line starts, or -1 (no wsl, or an --exec/-e argv line).
+  // The word index where the last wsl's shell command line starts, or -1 (no wsl, or an --exec/-e argv line).
   let wslShellFrom = -1;
   while (idx < words.length) {
     // Normalized the SAME way `verbAt` already normalizes every
@@ -1845,13 +1845,13 @@ function isSecondaryCandidateNamedVerb(words, idx) {
 // primary result already proves heredoc/fdOutOfScope were both falsy
 // for this segment; re-checking them for a secondary candidate can
 // never newly fire.
-// Test hook (29a bounce 1, 36h E1): words copied or read by the walks, read by the tests only through the two exports below.
-// trailingWords counts the words the trailing-backslash check of the secondary walk reads (one pass per segment, E1).
+// Test hook: words copied or read by the walks, read by the tests only through the two exports below.
+// trailingWords counts the words the trailing-backslash check of the secondary walk reads (one pass per segment).
 const work = { secondaryWords: 0, forLookaheadWords: 0, trailingWords: 0 };
 export function _workCountForTests(kind) { return work[kind]; }
 export function _resetWorkCountForTests() { work.secondaryWords = 0; work.forLookaheadWords = 0; work.trailingWords = 0; }
 
-// 36h C1 (E1): the index of the LAST word carrying a trailing backslash, or -1. Found once per segment, before the candidate walk.
+// The index of the LAST word carrying a trailing backslash, or -1. Found once per segment, before the candidate walk.
 function lastTrailingBackslashIndex(words) {
   for (let j = words.length - 1; j >= 0; j--) {
     work.trailingWords += 1;
@@ -1860,7 +1860,7 @@ function lastTrailingBackslashIndex(words) {
   return -1;
 }
 
-// lastTrailing (36h E1): the index from lastTrailingBackslashIndex. `idx <= lastTrailing` is the same test as "this word or a later
+// lastTrailing: the index from lastTrailingBackslashIndex. `idx <= lastTrailing` is the same test as "this word or a later
 // one carries a trailing backslash", without rescanning the tail for every candidate.
 function secondaryCandidateVerdict(words, idx, heredoc, fdOutOfScope, precededByPipe, lastTrailing) {
   if (isSecondaryCandidateNamedVerb(words, idx)) {
@@ -1873,7 +1873,7 @@ function secondaryCandidateVerdict(words, idx, heredoc, fdOutOfScope, precededBy
   // script extension; its argument reads sit inside those same branches. Every
   // other verb falls through to NO_MATCH whatever its arguments are.
   if (!heredoc && !fdOutOfScope && !VERBS_CLASSIFY_VERB_ADMITS.has(baseLower) && !SCRIPT_EXTENSION.test(base)) {
-    // 35a C4 (#27): the trailing-backslash check of classifyVerb runs here too, before this shortcut would return null for a
+    // The trailing-backslash check of classifyVerb runs here too, before this shortcut would return null for a
     // candidate that is not a Windows-shell verb.
     if (idx <= lastTrailing) {
       const tail = words.slice(idx + 1);
@@ -1893,7 +1893,7 @@ function secondaryCandidateVerdict(words, idx, heredoc, fdOutOfScope, precededBy
 
 // ponytail: 92 lines at declaration (defence round 3) - over the 50-line
 // function-length signal. Same deferral as the file-header declaration.
-// nestedWsl (36a C1): true only inside a wsl command line's joined words, where a further wsl shell line is not read again.
+// nestedWsl: true only inside a wsl command line's joined words, where a further wsl shell line is not read again.
 function analyzeSegment(tokens, precededByPipe, nestedWsl = false) {
   let heredoc = false;
   const words = [];
@@ -2004,7 +2004,7 @@ function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe, nested
 
   const resolved = resolveVerb(words);
   const argv = classifyResolved(words, resolved, heredoc, fdOutOfScope, precededByPipe);
-  // 36a C1 (I5 D1): a non-exec wsl line is also read as the Linux shell reads its joined words; the stronger verdict
+  // A non-exec wsl line is also read as the Linux shell reads its joined words; the stronger verdict
   // stands, and the argv reading is the floor.
   const result = resolved.wslShellFrom >= 0
     ? strongerVerdict(argv, wslShellReading(words, resolved.wslShellFrom, nestedWsl))
@@ -2018,7 +2018,7 @@ function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe, nested
   return result;
 }
 
-// 36a C1 (I5 D1): the SHELL reading of a non-exec wsl command line. wsl joins its remaining words with spaces and the default
+// The SHELL reading of a non-exec wsl command line. wsl joins its remaining words with spaces and the default
 // Linux shell splits them again (wsl.exe --help), so the joined cooked values are tokenized and judged segment by segment, as the
 // shell would run them. A wsl inside such a line is not read again: one level only. Returns null for an empty line, and the
 // parser's own unjudged answer when the joined line cannot be tokenized (never NO_MATCH from wsl code).
@@ -2031,7 +2031,7 @@ function wslShellReading(words, from, nestedWsl) {
   const results = splitSegments(tokens).map((seg) => analyzeSegment(seg.tokens, seg.precededByPipe, true));
   const destructions = results.filter((r) => r.verdict === 'DESTRUCTION');
   if (destructions.length > 0) return { verdict: 'DESTRUCTION', findings: destructions.flatMap((r) => r.findings) };
-  // 36h C2 (E2): among the out-of-scope segments the STRONGEST kind is kept, so a declared segment never hides an unjudged one.
+  // Among the out-of-scope segments the STRONGEST kind is kept, so a declared segment never hides an unjudged one.
   const outOfScope = results.filter((r) => r.verdict === 'OUT_OF_SCOPE');
   if (outOfScope.length === 0) return { verdict: 'NO_MATCH' };
   return outOfScope.reduce((best, r) => (outOfScopeStrength(r) > outOfScopeStrength(best) ? r : best));
@@ -2039,11 +2039,11 @@ function wslShellReading(words, from, nestedWsl) {
 
 const VERDICT_RANK = { DESTRUCTION: 3, OUT_OF_SCOPE: 2, NO_MATCH: 1 };
 
-// 36h C2 (E2): what an out-of-scope reading asks of the hook: unjudged fires the remedy and the count, unrouted the remedy, declared nothing.
+// What an out-of-scope reading asks of the hook: unjudged fires the remedy and the count, unrouted the remedy, declared nothing.
 const KIND_STRENGTH = { [KIND_UNJUDGED]: 3, [KIND_UNROUTED]: 2, [KIND_DECLARED]: 1 };
 function outOfScopeStrength(r) { return KIND_STRENGTH[r.kind] ?? 0; }
 
-// 36a C1: the stronger of the argv reading and the shell reading (null = no shell line). Two DESTRUCTION readings keep every
+// The stronger of the argv reading and the shell reading (null = no shell line). Two DESTRUCTION readings keep every
 // target, each finding once; at equal rank the argv reading stands, so a line both readings leave unjudged keeps its argv answer.
 function strongerVerdict(argv, shell) {
   if (!shell) return argv;
@@ -2060,7 +2060,7 @@ function strongerVerdict(argv, shell) {
   if (VERDICT_RANK[shell.verdict] !== VERDICT_RANK[argv.verdict]) {
     return VERDICT_RANK[shell.verdict] > VERDICT_RANK[argv.verdict] ? shell : argv;
   }
-  // 36h C2 (E2): at an equal OUT_OF_SCOPE rank the stronger kind wins; otherwise the argv reading stands.
+  // At an equal OUT_OF_SCOPE rank the stronger kind wins; otherwise the argv reading stands.
   return shell.verdict === 'OUT_OF_SCOPE' && outOfScopeStrength(shell) > outOfScopeStrength(argv) ? shell : argv;
 }
 

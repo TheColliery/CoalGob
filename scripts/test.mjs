@@ -37,6 +37,7 @@ const TEST_FILES = [
   'lib/link-check.test.mjs',
   'lib/git-probes.test.mjs',
   'lib/test-teardown.test.mjs',
+  'lib/parser-breadth-backslash.test.mjs',
 ];
 
 const HEAP_MB = 2048;

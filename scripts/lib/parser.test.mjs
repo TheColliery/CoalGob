@@ -4439,6 +4439,41 @@ test('parses a long run of unrecognised words with secondary-walk work linear in
   );
 });
 
+// 36h C1 (round 4, E1): the trailing-backslash check after a prefix chain is read ONCE for the whole walk. Before the fix it sliced
+// and scanned the words after EVERY candidate, so the words it read grew with the square of the run; the 29a counter does not see
+// that path. Work row: the count of words the check reads, at n = 1,000, 2,000 and 4,000 (the count at 2n is at most twice the
+// count at n, plus the slack below).
+const TRAILING_WALK_SLACK_WORDS = 1000;
+test('E1: the words the trailing-backslash check reads grow linearly with a run of words after a prefix (round 4)', () => {
+  const runOf = (n) => 'sudo ' + Array.from({ length: n }, () => 'a').join(' ') + ' rm -rf ~';
+  const trailingWords = (n) => {
+    _resetWorkCountForTests();
+    parseCommand(runOf(n));
+    return _workCountForTests('trailingWords');
+  };
+  for (const [small, large] of [[1000, 2000], [2000, 4000]]) {
+    const a = trailingWords(small);
+    const b = trailingWords(large);
+    assert.ok(
+      b <= 2 * a + TRAILING_WALK_SLACK_WORDS,
+      `doubling the run may at most double the words the check reads (${small}: ${a}, ${large}: ${b})`,
+    );
+  }
+});
+
+// 36h C1 (E1) time row: 32,000 words after a prefix parse under the bound below. The reviewer measured 2,062 ms at 40eec57 and 19 ms
+// at b06f7a1; 750 ms leaves a wide margin for a slow CI runner. It is a named bound with its reason, not a fast-machine assertion.
+const E1_TIME_BOUND_MS = 750;
+test('E1: a run of 32,000 words after a prefix parses under the named time bound (round 4)', () => {
+  const input = 'sudo ' + Array.from({ length: 32000 }, () => 'a').join(' ') + ' rm -rf ~';
+  const t0 = performance.now();
+  const r = parseCommand(input);
+  const ms = performance.now() - t0;
+  // Not DESTRUCTION at this length: the walk's own bound answers unjudged (as the 5,000-word wsl row does). The time is the claim here.
+  assert.notEqual(r.verdict, 'NO_MATCH');
+  assert.ok(ms < E1_TIME_BOUND_MS, `parsed in ${ms.toFixed(0)} ms, bound ${E1_TIME_BOUND_MS} ms`);
+});
+
 test('the for-do lookahead inspects each word a bounded number of times, so its work is linear in a chain of for x do', () => {
   // CG-17: a lookahead that restarted from word 0 rescanned every consumed word, so its work grew with the square of the chain.
   const FOR_LOOKAHEAD_SLACK_WORDS = 8;

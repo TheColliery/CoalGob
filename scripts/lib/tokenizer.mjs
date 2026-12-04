@@ -25,6 +25,12 @@ const BRACKET_TEST_PRECEDERS = new Set(['if', 'while', 'until', 'do', 'then', 'e
 // an ORDINARY ARGUMENT (`echo do [[ ... ]]`) is not the keyword, the same
 // way a quoted `"do"` is not the keyword. Without this, the gate trusted
 // the previous word's bare SPELLING regardless of where it came from.
+// A word whose source opens with a UNC share prefix: two backslashes, then one character that is not a separator or a backslash.
+function isUncWordStart(input, startI) {
+  const BS = String.fromCharCode(92);
+  return input[startI] === BS && input[startI + 1] === BS && startI + 2 < input.length && !(' \t\n;|&<>' + BS).includes(input[startI + 2]);
+}
+
 function isCommandPosition(tokens) {
   const prev = tokens[tokens.length - 1];
   if (!prev) return true;
@@ -394,6 +400,10 @@ export function tokenize(input) {
     // backslash escapes.
     let value = '';
     const startI = i;
+    // 35a (breadth row D3): a word that opens with a UNC share prefix (\server...) can carry a trailing separator. Bash reads a
+    // trailing backslash as an error; a PowerShell or cmd verb reads it as the path's own separator, so the word is flagged here and
+    // the verb decides (classifyVerb). The raw source text is kept beside the cooked value for the Windows reading.
+    let trailingBackslash = false;
     let brokeOnError = false;
     let sawQuote = false;
     // Set Z7 (wave 8, defence round 9): a word starting `<letter>:\` is
@@ -469,6 +479,7 @@ export function tokenize(input) {
       }
       if (ch === '\\' && !isWindowsDrivePath) {
         if (input[i + 1] === '\n') { i += 2; continue; }
+        if (i + 1 >= n && isUncWordStart(input, startI)) { value += String.fromCharCode(92); trailingBackslash = true; i++; continue; }
         if (i + 1 >= n) { errors.push('trailing backslash at end of command'); i = n; brokeOnError = true; break; }
         // Escaping a character is quoting it (POSIX shell grammar) - a
         // backslash-escaped keyword (`\[\[`) loses its keyword-hood the
@@ -518,7 +529,7 @@ export function tokenize(input) {
       // answer without re-walking the tokens array.
       const commandPos = isCommandPosition(tokens);
       const opensTest = value === '[[' && !sawQuote && commandPos;
-      tokens.push({ type: 'word', value, end: i, quoted: sawQuote, commandPos });
+      tokens.push({ type: 'word', value, end: i, quoted: sawQuote, commandPos, raw: input.slice(startI, i), trailingBackslash });
       if (opensTest) bracketDepth++;
       else if (value === ']]' && !sawQuote && bracketDepth > 0) bracketDepth--;
     }

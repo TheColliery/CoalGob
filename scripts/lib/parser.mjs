@@ -1456,7 +1456,29 @@ function isValueTakingFlag(verbLower, value) {
 // makes for its own branches. Extraction, if ever warranted, rides the
 // same future unit as the file-header's own deferred split - not done
 // piecemeal here.
-function analyzeDestructionVerb(verbLower, args, precededByPipe) {
+// 35a (breadth row D3): which verbs read a word as a Windows path. Decided by the command's own verb and its switches, never by
+// process.platform: Remove-Item (PowerShell), del and erase (cmd only), rd (cmd only), and rmdir when it carries a cmd switch or a
+// PowerShell -Recurse flag. Every other verb reads POSIX quoting, and a backslash there stays an escape.
+function windowsShellVerb(verb, verbLower, args) {
+  const original = stripExeExtension(basenameOf(verb)).toLowerCase();
+  if (original === 'del' || original === 'erase' || original === 'rd' || verbLower === 'remove-item') return true;
+  if (verbLower === 'rmdir') return args.some((w) => isWindowsSwitch('rmdir', w.value) || isPsRecurseFlag(w.value));
+  return false;
+}
+
+// PowerShell's own -Recurse switch, by unique-prefix abbreviation (Remove-Item's only parameter starting with R), with an optional
+// colon value. `-Recurse:$false` is not a recursion; that is judged by the caller, not here.
+function isPsRecurseFlag(value) {
+  const base = value.toLowerCase().split(':')[0];
+  return base.length >= 2 && base.startsWith('-') && 'recurse'.startsWith(base.slice(1));
+}
+
+// A Windows reading of a word: its quoting removed, its backslashes kept. The raw source text is what the Windows reading starts from.
+function stripQuotes(text) {
+  return text.replace(/["']/g, '');
+}
+
+function analyzeDestructionVerb(verbLower, args, precededByPipe, winShell = false) {
   let endOptions = false;
   let sawNoOpFlag = false;
   // Set Y1 (defence round 8, ALL-OUTPUTS re-check, SITE): this loop used
@@ -1474,9 +1496,9 @@ function analyzeDestructionVerb(verbLower, args, precededByPipe) {
     if (!endOptions && isNoOpFlag(verbLower, w)) { sawNoOpFlag = true; continue; }
     if (!endOptions && isWindowsSwitch(verbLower, w)) continue;
     if (!endOptions && isValueTakingFlag(verbLower, w)) { i++; continue; }
-    if (!endOptions && isColonValueFlag(verbLower, w)) { targets.push(colonFlagValue(w)); continue; }
+    if (!endOptions && isColonValueFlag(verbLower, w)) { targets.push(colonFlagValue(winShell ? stripQuotes(args[i].raw ?? w) : w)); continue; }
     if (!endOptions && isFlagShaped(w)) continue;
-    targets.push(w);
+    targets.push(winShell ? stripQuotes(args[i].raw ?? w) : w);
   }
   if (sawNoOpFlag) {
     return { verdict: 'NO_MATCH' };
@@ -1542,8 +1564,14 @@ function unjudgedConstruct(heredoc, fdOutOfScope) {
 // additions. Same deferral as the file-header declaration - a lookup-
 // table extraction is future work, not this round's.
 function classifyVerb(verb, verbLower, args, heredoc, fdOutOfScope, precededByPipe, inlineVersionControl) {
+  // 35a (breadth row D3): a UNC word with a trailing separator is a path only for a Windows-shell verb. Every other verb keeps the
+  // unjudged reading the tokenizer used to give it (a trailing backslash is an error in bash).
+  const winShell = windowsShellVerb(verb, verbLower, args);
+  if (!winShell && args.some((w) => w.trailingBackslash)) {
+    return { verdict: 'OUT_OF_SCOPE', reason: 'trailing backslash at end of command', kind: KIND_UNJUDGED };
+  }
   if (DESTRUCTION_VERBS.has(verbLower)) {
-    const result = analyzeDestructionVerb(verbLower, args, precededByPipe);
+    const result = analyzeDestructionVerb(verbLower, args, precededByPipe, winShell);
     // A NO_MATCH exemption (--help, an explicit grow) must not silently
     // discard a real fd redirect sitting alongside it - fall through to the
     // same unjudged-construct check every other verb gets.
@@ -1765,12 +1793,24 @@ function isSecondaryCandidateNamedVerb(words, idx) {
 // primary result already proves heredoc/fdOutOfScope were both falsy
 // for this segment; re-checking them for a secondary candidate can
 // never newly fire.
-// Test hook (29a bounce 1): words copied by the secondary walk, read by the tests only through the two exports below.
-const work = { secondaryWords: 0, forLookaheadWords: 0 };
+// Test hook (29a bounce 1, 36h E1): words copied or read by the walks, read by the tests only through the two exports below.
+// trailingWords counts the words the trailing-backslash check of the secondary walk reads (one pass per segment, E1).
+const work = { secondaryWords: 0, forLookaheadWords: 0, trailingWords: 0 };
 export function _workCountForTests(kind) { return work[kind]; }
-export function _resetWorkCountForTests() { work.secondaryWords = 0; work.forLookaheadWords = 0; }
+export function _resetWorkCountForTests() { work.secondaryWords = 0; work.forLookaheadWords = 0; work.trailingWords = 0; }
 
-function secondaryCandidateVerdict(words, idx, heredoc, fdOutOfScope, precededByPipe) {
+// 36h C1 (E1): the index of the LAST word carrying a trailing backslash, or -1. Found once per segment, before the candidate walk.
+function lastTrailingBackslashIndex(words) {
+  for (let j = words.length - 1; j >= 0; j--) {
+    work.trailingWords += 1;
+    if (words[j].trailingBackslash) return j;
+  }
+  return -1;
+}
+
+// lastTrailing (36h E1): the index from lastTrailingBackslashIndex. `idx <= lastTrailing` is the same test as "this word or a later
+// one carries a trailing backslash", without rescanning the tail for every candidate.
+function secondaryCandidateVerdict(words, idx, heredoc, fdOutOfScope, precededByPipe, lastTrailing) {
   if (isSecondaryCandidateNamedVerb(words, idx)) {
     return { verdict: 'OUT_OF_SCOPE', reason: 'a listed verb may be present past an unresolved prefix chain', kind: KIND_UNJUDGED };
   }
@@ -1781,6 +1821,14 @@ function secondaryCandidateVerdict(words, idx, heredoc, fdOutOfScope, precededBy
   // script extension; its argument reads sit inside those same branches. Every
   // other verb falls through to NO_MATCH whatever its arguments are.
   if (!heredoc && !fdOutOfScope && !VERBS_CLASSIFY_VERB_ADMITS.has(baseLower) && !SCRIPT_EXTENSION.test(base)) {
+    // 35a C4 (#27): the trailing-backslash check of classifyVerb runs here too, before this shortcut would return null for a
+    // candidate that is not a Windows-shell verb.
+    if (idx <= lastTrailing) {
+      const tail = words.slice(idx + 1);
+      if (!windowsShellVerb(base, baseLower, tail)) {
+        return { verdict: 'OUT_OF_SCOPE', reason: 'trailing backslash at end of command', kind: KIND_UNJUDGED };
+      }
+    }
     return null;
   }
   work.secondaryWords += words.length - idx - 1;
@@ -1894,6 +1942,8 @@ function resolveSegmentVerb(words, heredoc, fdOutOfScope, precededByPipe) {
     return { verdict: 'NO_MATCH' };
   }
 
+  // 35a (D3): a UNC word with a trailing separator in COMMAND position names no verb this parser judges; it keeps the unjudged reading.
+  if (words[0].trailingBackslash) return { verdict: 'OUT_OF_SCOPE', reason: 'trailing backslash at end of command', kind: KIND_UNJUDGED };
   const first = words[0].value;
   if (first === '{' || first.startsWith('(') || first.startsWith('$(') || first.startsWith('`')) {
     return { verdict: 'OUT_OF_SCOPE', reason: 'subshell/group/command-substitution not inspected', kind: KIND_UNJUDGED };
@@ -1959,8 +2009,9 @@ function classifyResolved(words, resolved, heredoc, fdOutOfScope, precededByPipe
   // classified the same way a primary candidate would be, but a
   // DESTRUCTION verdict from it is never trusted directly - see
   // secondaryCandidateVerdict's own comment.
+  const lastTrailing = lastTrailingBackslashIndex(words);
   for (const idx of secondaryIdx) {
-    const secondaryResult = secondaryCandidateVerdict(words, idx, heredoc, fdOutOfScope, precededByPipe);
+    const secondaryResult = secondaryCandidateVerdict(words, idx, heredoc, fdOutOfScope, precededByPipe, lastTrailing);
     if (secondaryResult) return secondaryResult;
   }
   return { verdict: 'NO_MATCH' };

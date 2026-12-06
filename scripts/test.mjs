@@ -38,6 +38,7 @@ const TEST_FILES = [
   'lib/git-probes.test.mjs',
   'lib/test-teardown.test.mjs',
   'lib/parser-breadth-backslash.test.mjs',
+  'lib/parser-heredoc.test.mjs',
   'lib/parser-breadth-recursion.test.mjs',
   'lib/parser-breadth-wsl.test.mjs',
 ];

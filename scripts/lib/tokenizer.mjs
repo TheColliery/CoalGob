@@ -39,6 +39,7 @@ function isCommandPosition(tokens) {
 }
 
 const CR_ERROR = 'a carriage return that is not at a line end is read differently by MSYS bash and GNU bash';
+const HEREDOC_DIALECT_ERROR = 'a heredoc body line that MSYS bash and GNU bash may end differently (an interior carriage return, or a backslash joined to the next line) is read as opaque';
 
 // Does the `$` at `i` OPEN a `$'..'` / `$".."` run? Bash's own token rule (16f bounce 2, H2 + M4; bounce 3, H3): consecutive UNESCAPED
 // `$` characters pair off as `$$` (the PID parameter), so only an ODD run's last `$` is the opener; a `$` escaped by a backslash is a
@@ -175,6 +176,12 @@ export function tokenize(input) {
         // CG-14: a line that matches the delimiter only once a trailing CR is ignored ends the body on MSYS (it deletes the CR) and does
         // not on GNU, so the two dialects disagree on where the body stops: a tokenizer error, never a verdict.
         if (compareLine.replace(/\r$/, '') === h.delim.replace(/\r$/, '')) errors.push(CR_ERROR);
+        // MSYS bash deletes every carriage return before it compares the line, so an interior CR can make it the delimiter there
+        // (RAN under Git bash: the marker after the body executed) and not on GNU bash: the same dialect error, never a verdict.
+        else if (compareLine.includes('\r') && compareLine.replace(/\r/g, '') === h.delim) errors.push(HEREDOC_DIALECT_ERROR);
+        // Bash joins a body line that ends in a backslash with the line after it before it compares the delimiter (RAN under Git
+        // bash: `E\` then `OF` ended the body at EOF). This line-based reader does not join, so the body's end can differ.
+        if (compareLine.endsWith('\\')) errors.push(HEREDOC_DIALECT_ERROR);
       }
       bodyRanges.push([bodyStart, i]);
       if (!terminated) errors.push('unterminated heredoc');

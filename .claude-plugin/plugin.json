@@ -1,6 +1,6 @@
 {
   "name": "coalgob",
-  "version": "0.1.0-beta.5",
+  "version": "0.1.0-beta.6",
   "description": "Beta: a zero-dependency command classifier for AI coding agents. A pure parser and tokenizer read a Bash-style command string, with the PowerShell and cmd verbs it recognises, and return DESTRUCTION, OUT_OF_SCOPE or NO_MATCH. It never runs a command. It is not yet a guard: there is no interception hook, skill, command or trash routing, so no delete is blocked or rerouted. The recoverable-delete guard is the design goal, not shipped behaviour. NO_MATCH is never a safety claim.",
   "author": {
     "name": "HetCreep"

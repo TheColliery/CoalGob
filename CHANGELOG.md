@@ -2,7 +2,9 @@
 
 All notable changes to CoalGob are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
-## [Unreleased]
+## [0.1.0-beta.6] - 2026-12-06
+
+The manifest says only what ships; unreadable heredoc ends are unjudged
 
 ### Changed
 

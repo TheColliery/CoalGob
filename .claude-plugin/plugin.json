@@ -1,7 +1,7 @@
 {
   "name": "coalgob",
   "version": "0.1.0-beta.5",
-  "description": "CoalGob — checks every destructive command an agent runs, per operation, for whether it already lands somewhere recoverable (the OS's own trash, or a destroyer that already snapshotted it), and only blocks it when it would not, handing back the recoverable form of the same destruction. Beta: the command-classifier engine (parser and tokenizer) and its test suite ship; there is no hook, skill, command, or interception surface yet.",
+  "description": "Beta: a zero-dependency command classifier for AI coding agents. A pure parser and tokenizer read a Bash-style command string, with the PowerShell and cmd verbs it recognises, and return DESTRUCTION, OUT_OF_SCOPE or NO_MATCH. It never runs a command. It is not yet a guard: there is no interception hook, skill, command or trash routing, so no delete is blocked or rerouted. The recoverable-delete guard is the design goal, not shipped behaviour. NO_MATCH is never a safety claim.",
   "author": {
     "name": "HetCreep"
   },
@@ -10,10 +10,10 @@
   "license": "Apache-2.0",
   "keywords": [
     "safety",
-    "data-loss-prevention",
-    "trash",
-    "recycle-bin",
-    "hooks",
-    "filesystem"
+    "filesystem",
+    "shell",
+    "command-classifier",
+    "bash",
+    "powershell"
   ]
 }

@@ -2,6 +2,16 @@
 
 All notable changes to CoalGob are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
+## [Unreleased]
+
+### Changed
+
+- The package manifest's description and keywords say only what ships: the command-classifier engine (parser and tokenizer) and its tests. The description and keywords no longer name a hook, trash routing, a recycle bin or interception, which do not exist yet (`.claude-plugin/plugin.json`).
+
+### Security
+
+- A heredoc with no command word whose end the shell may read differently from the parser is now reported `OUT_OF_SCOPE` with kind `unjudged`, where it was `NO_MATCH` (`scripts/lib/parser-heredoc.test.mjs`).
+
 ## [0.1.0-beta.5] - 2026-12-05
 
 The engine reads wsl, backslash targets and recursive removals

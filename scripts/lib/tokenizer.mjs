@@ -39,7 +39,7 @@ function isCommandPosition(tokens) {
 }
 
 const CR_ERROR = 'a carriage return that is not at a line end is read differently by MSYS bash and GNU bash';
-const HEREDOC_DIALECT_ERROR = 'a heredoc body line that MSYS bash and GNU bash may end differently (an interior carriage return, or a backslash joined to the next line) is read as opaque';
+const HEREDOC_DIALECT_ERROR = 'a heredoc body whose end the shell reads on another line than this reader does (a carriage return, a backslash-joined line or leading tabs) is read as opaque';
 
 // Does the `$` at `i` OPEN a `$'..'` / `$".."` run? Bash's own token rule (16f bounce 2, H2 + M4; bounce 3, H3): consecutive UNESCAPED
 // `$` characters pair off as `$$` (the PID parameter), so only an ODD run's last `$` is the opener; a `$` escaped by a backslash is a
@@ -162,6 +162,27 @@ export function tokenize(input) {
   const pendingHeredocs = [];
   // CG-14 (17c): the [start, end) index range of every heredoc body read, so the CR rule below can leave body text alone.
   const bodyRanges = [];
+  // The end of a heredoc body as the shell reads it: every CR is deleted; a line ending in an ODD run of backslashes is joined with
+  // the next line, under an unquoted delimiter only; leading tabs are stripped under <<-; the result is compared with the delimiter
+  // (its CRs deleted too). Returns the offset after the terminator line, or -1 when the shell reads to the end of the input.
+  function shellBodyEnd(start, h) {
+    const delimNoCr = h.delim.replace(/\r/g, '');
+    let pos = start;
+    let joined = '';
+    while (pos < n) {
+      const nl = input.indexOf('\n', pos);
+      const next = nl === -1 ? n : nl + 1;
+      const text = input.slice(pos, nl === -1 ? n : nl).replace(/\r/g, '');
+      pos = next;
+      const run = /\\+$/.exec(text);
+      if (!h.quoted && run && run[0].length % 2 === 1) { joined += text.slice(0, -1); continue; }
+      const logical = joined + text;
+      joined = '';
+      if ((h.stripTabs ? logical.replace(/^\t+/, '') : logical) === delimNoCr) return next;
+    }
+    return -1;
+  }
+
   function readHeredocBodies() {
     for (const h of pendingHeredocs) {
       let terminated = false;
@@ -176,13 +197,9 @@ export function tokenize(input) {
         // CG-14: a line that matches the delimiter only once a trailing CR is ignored ends the body on MSYS (it deletes the CR) and does
         // not on GNU, so the two dialects disagree on where the body stops: a tokenizer error, never a verdict.
         if (compareLine.replace(/\r$/, '') === h.delim.replace(/\r$/, '')) errors.push(CR_ERROR);
-        // MSYS bash deletes every carriage return before it compares the line, so an interior CR can make it the delimiter there
-        // (RAN under Git bash: the marker after the body executed) and not on GNU bash: the same dialect error, never a verdict.
-        else if (compareLine.includes('\r') && compareLine.replace(/\r/g, '') === h.delim) errors.push(HEREDOC_DIALECT_ERROR);
-        // Bash joins a body line that ends in a backslash with the line after it before it compares the delimiter (RAN under Git
-        // bash: `E\` then `OF` ended the body at EOF). This line-based reader does not join, so the body's end can differ.
-        if (compareLine.endsWith('\\')) errors.push(HEREDOC_DIALECT_ERROR);
       }
+      // Where the shell ends the body on another line than this reader does, the two disagree: a tokenizer error, never a verdict.
+      if (shellBodyEnd(bodyStart, h) !== (terminated ? i : -1)) errors.push(HEREDOC_DIALECT_ERROR);
       bodyRanges.push([bodyStart, i]);
       if (!terminated) errors.push('unterminated heredoc');
     }
@@ -369,6 +386,7 @@ export function tokenize(input) {
         while (i < n && (input[i] === ' ' || input[i] === '\t')) i++;
         let delim = '';
         let quoteChar = null;
+        let quoted = false;
         while (i < n) {
           const ch = input[i];
           if (quoteChar) {
@@ -383,18 +401,19 @@ export function tokenize(input) {
           if (ch === '$' && input[i + 1] === "'" && dollarOpensQuote(input, i)) {
             const ansi = readAnsiC(input, i + 2);
             delim += ansi.value;
+            quoted = true;
             i = ansi.next;
             if (!ansi.closed) errors.push('unterminated ANSI-C quote');
             continue;
           }
-          if (ch === '$' && input[i + 1] === '"' && dollarOpensQuote(input, i)) { i++; continue; }
-          if (ch === '"' || ch === "'") { quoteChar = ch; i++; continue; }
-          if (ch === '\\' && i + 1 < n && input[i + 1] !== '\n') { delim += input[i + 1]; i += 2; continue; }
+          if (ch === '$' && input[i + 1] === '"' && dollarOpensQuote(input, i)) { quoted = true; i++; continue; }
+          if (ch === '"' || ch === "'") { quoteChar = ch; quoted = true; i++; continue; }
+          if (ch === '\\' && i + 1 < n && input[i + 1] !== '\n') { quoted = true; delim += input[i + 1]; i += 2; continue; }
           if (' \t\n;&|()<>'.includes(ch)) break;
           delim += ch; i++;
         }
         tokens.push({ type: 'word', value: delim, end: i });
-        pendingHeredocs.push({ delim, stripTabs: opValue === '<<-' });
+        pendingHeredocs.push({ delim, stripTabs: opValue === '<<-', quoted });
       } else {
         fdPrefixAdjacent();
         tokens.push({ type: 'op', value: '<' }); i++;

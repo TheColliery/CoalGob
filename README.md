@@ -100,7 +100,7 @@ Out-of-scope entries. Each carries `verdict: 'OUT_OF_SCOPE'`, a `reason` string 
 | Field | Type | Meaning |
 |---|---|---|
 | `reason` | string | Text naming the construct, such as `make target may run arbitrary destructive rules`. |
-| `kind` | string | `declared`: a boundary the engine states it does not judge, such as wrappers (`make`, `xargs`, `find`, `npm run`), interpreter one-liners and script files. `unrouted`: a named direct destroyer the engine knowingly does not route, such as `git clean`, `npx rimraf`, `tee`, `Clear-Content`. `unjudged`: a construct the engine could not read, such as a heredoc, an unjudged redirect, a subshell or command substitution at the start of a segment, an unrecognised `mv` or `Move-Item` shape, or an `mv` destination set over its length budget. |
+| `kind` | string | `declared`: a boundary the engine states it does not judge, such as wrappers (`make`, `xargs`, `find`, `npm run`), interpreter one-liners and script files. `unrouted`: a named direct destroyer the engine knowingly does not route, such as `git clean`, `npx rimraf`, `tee`, `Clear-Content`. `unjudged`: a construct the engine could not read, such as a heredoc whose end the shell and the parser may read differently (a heredoc both read alike keeps its verdict), an unjudged redirect, a subshell or command substitution at the start of a segment, an unrecognised `mv` or `Move-Item` shape, or an `mv` destination set over its length budget. |
 
 If the input cannot be tokenized, the result is `OUT_OF_SCOPE` with one entry per tokenizer error, each
 `{ reason, kind: 'unjudged' }`. Those entries carry no `verdict` key.

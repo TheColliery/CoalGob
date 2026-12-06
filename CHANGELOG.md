@@ -10,7 +10,7 @@ All notable changes to CoalGob are documented here. Format follows [Keep a Chang
 
 ### Security
 
-- A heredoc with no command word whose end the shell may read differently from the parser is now reported `OUT_OF_SCOPE` with kind `unjudged`, where it was `NO_MATCH` (`scripts/lib/parser-heredoc.test.mjs`).
+- A heredoc whose end the shell may read differently from the parser is now reported `OUT_OF_SCOPE` with kind `unjudged`; a heredoc the two read alike keeps its verdict (`scripts/lib/parser-heredoc.test.mjs`).
 
 ## [0.1.0-beta.5] - 2026-12-05
 

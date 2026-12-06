@@ -12,7 +12,7 @@ The manifest says only what ships; unreadable heredoc ends are unjudged
 
 ### Security
 
-- A heredoc whose end the shell may read differently from the parser is now reported `OUT_OF_SCOPE` with kind `unjudged`; a heredoc the two read alike keeps its verdict (`scripts/lib/parser-heredoc.test.mjs`).
+- A heredoc whose end a shell may read differently from the parser is now reported `OUT_OF_SCOPE` with kind `unjudged`; such a heredoc with no command word read `NO_MATCH` before. A heredoc the two read alike keeps its verdict (`scripts/lib/parser-heredoc.test.mjs`). Affected: `v0.1.0-beta.3` through `v0.1.0-beta.5`.
 
 ## [0.1.0-beta.5] - 2026-12-05
 

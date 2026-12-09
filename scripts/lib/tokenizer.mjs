@@ -14,6 +14,16 @@ export const SEGMENT_SEPARATORS = new Set([';', '&&', '||', '|', '&', '\n']);
 const BRACKET_TEST_PRECEDERS = new Set(['if', 'while', 'until', 'do', 'then', 'else', 'elif', '!']);
 
 
+// The shell dialects the product names (CG-T21). MSYS (Git for Windows bash) deletes every CR before it reads a line; GNU
+// (Linux, macOS, WSL bash) keeps a CR as an ordinary character. Each is read by the same reader, in the order given below.
+const SHELL_DIALECTS = [{ deletesCr: true }, { deletesCr: false }];
+// The lines each dialect reading visited (CG-T22). A test-only read of the work; the verdict never reads it.
+const dialectWork = { lines: 0 };
+export const _dialectWorkForTests = {
+  reset() { dialectWork.lines = 0; },
+  lines() { return dialectWork.lines; },
+};
+
 // --- tokenizer -----------------------------------------------------------
 
 // Is the token about to be pushed in bash COMMAND POSITION - segment start,
@@ -162,23 +172,32 @@ export function tokenize(input) {
   const pendingHeredocs = [];
   // CG-14 (17c): the [start, end) index range of every heredoc body read, so the CR rule below can leave body text alone.
   const bodyRanges = [];
-  // The end of a heredoc body as the shell reads it: every CR is deleted; a line ending in an ODD run of backslashes is joined with
-  // the next line, under an unquoted delimiter only; leading tabs are stripped under <<-; the result is compared with the delimiter
-  // (its CRs deleted too). Returns the offset after the terminator line, or -1 when the shell reads to the end of the input.
-  function shellBodyEnd(start, h) {
-    const delimNoCr = h.delim.replace(/\r/g, '');
+  // The end of a heredoc body as one shell dialect reads it, in the shell's own order: the CR policy (MSYS deletes every CR
+  // first, GNU keeps a CR as an ordinary character), then the join (a line ending in an ODD run of backslashes is joined with
+  // the next, under an unquoted delimiter only), then the leading tabs of <<-, then the compare with the delimiter under the
+  // same CR policy. Returns the offset after the terminator line, or -1 when the dialect does not end the body at or before
+  // `limit` (the reader's own end, or the end of the input when the reader is unterminated). The scan never reads past `limit`,
+  // so the work for one heredoc is bounded by the body it reads (CG-T22).
+  function dialectBodyEnd(start, h, dialect, limit) {
+    const delim = dialect.deletesCr ? h.delim.replace(/\r/g, '') : h.delim;
     let pos = start;
     let joined = '';
     while (pos < n) {
       const nl = input.indexOf('\n', pos);
       const next = nl === -1 ? n : nl + 1;
-      const text = input.slice(pos, nl === -1 ? n : nl).replace(/\r/g, '');
+      const raw = input.slice(pos, nl === -1 ? n : nl);
+      const text = dialect.deletesCr ? raw.replace(/\r/g, '') : raw;
       pos = next;
+      dialectWork.lines += 1;
       const run = /\\+$/.exec(text);
-      if (!h.quoted && run && run[0].length % 2 === 1) { joined += text.slice(0, -1); continue; }
-      const logical = joined + text;
-      joined = '';
-      if ((h.stripTabs ? logical.replace(/^\t+/, '') : logical) === delimNoCr) return next;
+      if (!h.quoted && run && run[0].length % 2 === 1) {
+        joined += text.slice(0, -1);
+      } else {
+        const logical = joined + text;
+        joined = '';
+        if ((h.stripTabs ? logical.replace(/^\t+/, '') : logical) === delim) return next;
+      }
+      if (next >= limit) break;
     }
     return -1;
   }
@@ -198,8 +217,10 @@ export function tokenize(input) {
         // not on GNU, so the two dialects disagree on where the body stops: a tokenizer error, never a verdict.
         if (compareLine.replace(/\r$/, '') === h.delim.replace(/\r$/, '')) errors.push(CR_ERROR);
       }
-      // Where the shell ends the body on another line than this reader does, the two disagree: a tokenizer error, never a verdict.
-      if (shellBodyEnd(bodyStart, h) !== (terminated ? i : -1)) errors.push(HEREDOC_DIALECT_ERROR);
+      // Where any shell dialect ends the body on another line than this reader does, the two disagree: a tokenizer error, never a verdict.
+      const readerEnd = terminated ? i : -1;
+      const limit = terminated ? i : n;
+      if (SHELL_DIALECTS.some((dialect) => dialectBodyEnd(bodyStart, h, dialect, limit) !== readerEnd)) errors.push(HEREDOC_DIALECT_ERROR);
       bodyRanges.push([bodyStart, i]);
       if (!terminated) errors.push('unterminated heredoc');
     }

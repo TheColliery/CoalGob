@@ -41,6 +41,7 @@ const TEST_FILES = [
   'lib/parser-heredoc.test.mjs',
   'lib/parser-heredoc-shell.test.mjs',
   'lib/parser-heredoc-dialect.test.mjs',
+  'lib/parser-backslash-run.test.mjs',
   'lib/parser-breadth-recursion.test.mjs',
   'lib/parser-breadth-wsl.test.mjs',
 ];

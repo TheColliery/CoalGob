@@ -189,8 +189,11 @@ export function tokenize(input) {
       const text = dialect.deletesCr ? raw.replace(/\r/g, '') : raw;
       pos = next;
       dialectWork.lines += 1;
-      const run = /\\+$/.exec(text);
-      if (!h.quoted && run && run[0].length % 2 === 1) {
+      // CG-T24: the trailing run is counted by one walk back from the line's end. An unanchored `/\\+$/` retries at every
+      // start inside a long run, which is quadratic (measured 4x per doubling of the run).
+      let run = 0;
+      while (run < text.length && text.charCodeAt(text.length - 1 - run) === 92) run += 1;
+      if (!h.quoted && run % 2 === 1) {
         joined += text.slice(0, -1);
       } else {
         const logical = joined + text;

@@ -44,3 +44,16 @@ for (const r of readings) {
 test('every CG-T24 reading returned a verdict, so the file is never VACUOUS', () => {
   assert.ok(readings.every((r) => typeof r.verdict === 'string' && r.verdict.length > 0), JSON.stringify(readings));
 });
+
+// CG-T24 red row: linear work, named budgets. A run of m backslashes must cost about m, not m squared, so a doubling of m
+// may cost at most DOUBLING_RATIO_MAX (linear doubles by ~2, quadratic by ~4), and the largest reading must fit the budget.
+const CG_T24_BUDGET_MS = 750;
+const DOUBLING_RATIO_MAX = 3;
+test('CG-T24: the time for a long backslash run grows linearly and fits the budget', () => {
+  const big = readings.find((r) => r.m === 40000);
+  assert.ok(big.ms <= CG_T24_BUDGET_MS, `m=40000 took ${big.ms.toFixed(1)} ms, budget ${CG_T24_BUDGET_MS} ms`);
+  for (let i = 1; i < readings.length; i++) {
+    const ratio = readings[i].ms / readings[i - 1].ms;
+    assert.ok(ratio <= DOUBLING_RATIO_MAX, `m=${readings[i - 1].m}->${readings[i].m} ratio ${ratio.toFixed(2)} > ${DOUBLING_RATIO_MAX}`);
+  }
+});

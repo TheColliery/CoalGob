@@ -26,20 +26,21 @@ function bestMs(input) {
   return { ms: best, verdict };
 }
 
-test('a long run of backslashes in a heredoc body line is timed on every leg (CG-T24 reading)', async (t) => {
-  const readings = [];
-  let prevMs = null;
-  for (const m of READING_M) {
-    const { ms, verdict } = bestMs(shape(m));
-    const ratio = prevMs === null ? 'n/a' : (ms / prevMs).toFixed(2);
-    readings.push({ m, ms, ratio, verdict });
-    t.diagnostic(`CG-T24 reading: m=${m} ms=${ms.toFixed(1)} ratio=${ratio} verdict=${verdict}`);
-    prevMs = ms;
-  }
-  for (const r of readings) {
-    await t.test(`CG-T24 reading: m=${r.m} ms=${r.ms.toFixed(1)} ratio=${r.ratio}`, (st) => {
-      st.skip('reading only');
-    });
-  }
+// The readings are measured when the file loads, so each one is a TOP-LEVEL skipped test. The runner reads top-level results
+// only (wave-run.mjs parseTap: "a nested subtest is not a top-level result"), so a skipped subtest would never print a
+// SKIPPED line; a top-level skip prints one on every leg, with its name carrying the numbers.
+let prevMs = null;
+const readings = READING_M.map((m) => {
+  const { ms, verdict } = bestMs(shape(m));
+  const ratio = prevMs === null ? 'n/a' : (ms / prevMs).toFixed(2);
+  prevMs = ms;
+  return { m, ms, ratio, verdict };
+});
+
+for (const r of readings) {
+  test(`CG-T24 reading: m=${r.m} ms=${r.ms.toFixed(1)} ratio=${r.ratio}`, { skip: 'reading only' }, () => {});
+}
+
+test('every CG-T24 reading returned a verdict, so the file is never VACUOUS', () => {
   assert.ok(readings.every((r) => typeof r.verdict === 'string' && r.verdict.length > 0), JSON.stringify(readings));
 });

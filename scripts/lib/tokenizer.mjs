@@ -18,10 +18,12 @@ const BRACKET_TEST_PRECEDERS = new Set(['if', 'while', 'until', 'do', 'then', 'e
 // (Linux, macOS, WSL bash) keeps a CR as an ordinary character. Each is read by the same reader, in the order given below.
 const SHELL_DIALECTS = [{ deletesCr: true }, { deletesCr: false }];
 // The lines each dialect reading visited (CG-T22). A test-only read of the work; the verdict never reads it.
-const dialectWork = { lines: 0 };
+// The backslashes the backward walk of a body line stepped over (CG-T24 G1). A test-only read of the work; the verdict never reads it.
+const dialectWork = { lines: 0, backslashSteps: 0 };
 export const _dialectWorkForTests = {
-  reset() { dialectWork.lines = 0; },
+  reset() { dialectWork.lines = 0; dialectWork.backslashSteps = 0; },
   lines() { return dialectWork.lines; },
+  backslashSteps() { return dialectWork.backslashSteps; },
 };
 
 // --- tokenizer -----------------------------------------------------------
@@ -192,7 +194,10 @@ export function tokenize(input) {
       // CG-T24: the trailing run is counted by one walk back from the line's end. An unanchored `/\\+$/` retries at every
       // start inside a long run, which is quadratic (measured 4x per doubling of the run).
       let run = 0;
-      while (run < text.length && text.charCodeAt(text.length - 1 - run) === 92) run += 1;
+      while (run < text.length && text.charCodeAt(text.length - 1 - run) === 92) {
+        run += 1;
+        dialectWork.backslashSteps += 1;
+      }
       if (!h.quoted && run % 2 === 1) {
         joined += text.slice(0, -1);
       } else {

@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCommand } from './parser.mjs';
+import { _dialectWorkForTests } from './tokenizer.mjs';
 
 const BS = String.fromCharCode(92);
 const READING_M = [5000, 10000, 20000, 40000];
@@ -45,15 +46,34 @@ test('every CG-T24 reading returned a verdict, so the file is never VACUOUS', ()
   assert.ok(readings.every((r) => typeof r.verdict === 'string' && r.verdict.length > 0), JSON.stringify(readings));
 });
 
-// CG-T24 red row: linear work, named budgets. A run of m backslashes must cost about m, not m squared, so a doubling of m
-// may cost at most DOUBLING_RATIO_MAX (linear doubles by ~2, quadratic by ~4), and the largest reading must fit the budget.
+// The time budget, the outer bound. The fixed engine reads 0.0 to 0.3 ms at m = 40,000 on this box, so 750 ms is far above its
+// noise. The unfixed engine (fa9c5a6) read 1,377 to 5,195 ms at m = 40,000 on the six CI legs (scratchpad/46g/ci-A.txt), so
+// 750 ms still fails it on every leg with headroom to spare. A timer ratio is not asserted: sub-millisecond readings are noise.
 const CG_T24_BUDGET_MS = 750;
-const DOUBLING_RATIO_MAX = 3;
-test('CG-T24: the time for a long backslash run grows linearly and fits the budget', () => {
+test('CG-T24: a long backslash run fits the time budget', () => {
   const big = readings.find((r) => r.m === 40000);
   assert.ok(big.ms <= CG_T24_BUDGET_MS, `m=40000 took ${big.ms.toFixed(1)} ms, budget ${CG_T24_BUDGET_MS} ms`);
-  for (let i = 1; i < readings.length; i++) {
-    const ratio = readings[i].ms / readings[i - 1].ms;
-    assert.ok(ratio <= DOUBLING_RATIO_MAX, `m=${readings[i - 1].m}->${readings[i].m} ratio ${ratio.toFixed(2)} > ${DOUBLING_RATIO_MAX}`);
+});
+
+// The work, not the time: the backward walk counts the backslashes it steps over (_dialectWorkForTests). Each heredoc
+// is read by two dialects, so a line that ends in m backslashes is walked twice: at most 2m steps. Doubling m at most
+// doubles the steps (linear), and a line that ends in x is never walked. WALK_SLACK covers fixed per-parse steps.
+const WALK_STEPS_PER_BACKSLASH = 2;
+const WALK_SLACK = 16;
+test('CG-T24: the backward walk costs work linear in the run, and a line ending in x costs none', () => {
+  const steps = (input) => {
+    _dialectWorkForTests.reset();
+    parseCommand(input);
+    return _dialectWorkForTests.backslashSteps();
+  };
+  let prev = null;
+  for (const m of READING_M) {
+    const endsInRun = steps('<<EOF\n' + BS.repeat(m) + '\nEOF\nrm -rf x\nEOF\n');
+    assert.ok(endsInRun <= WALK_STEPS_PER_BACKSLASH * m + WALK_SLACK, `m=${m}: ${endsInRun} steps > ${WALK_STEPS_PER_BACKSLASH * m + WALK_SLACK}`);
+    if (prev !== null) {
+      assert.ok(endsInRun <= 2 * prev + WALK_SLACK, `m=${m}: steps ${prev} -> ${endsInRun}, more than double`);
+    }
+    assert.equal(steps('<<EOF\n' + BS.repeat(m) + 'x\nEOF\nrm -rf x\nEOF\n'), 0, `m=${m}: a line that ends in x was walked`);
+    prev = endsInRun;
   }
 });

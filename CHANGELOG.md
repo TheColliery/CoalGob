@@ -2,12 +2,15 @@
 
 All notable changes to CoalGob are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer (the canonical version lives in `.claude-plugin/plugin.json`).
 
-## [Unreleased]
+## [0.1.0-beta.7] - 2026-12-10
+
+Heredoc ends are compared in both bash readings, in linear time
 
 ### Security
 
 - A heredoc whose end a shell reads at a different line than the parser now reports `OUT_OF_SCOPE` with kind `unjudged`, where two bash dialects the product names disagree with each other or with the parser: Git for Windows bash and GNU bash (Linux, macOS, WSL). Before this, GNU bash's reading of one such shape with no command word was judged `NO_MATCH`, a verdict that states nothing. A heredoc both dialects read alike keeps its verdict (`scripts/lib/parser-heredoc-shell.test.mjs`, `scripts/lib/parser-heredoc-dialect.test.mjs`). This corrects the `v0.1.0-beta.6` entry, which described only one of the two readings. A shell outside those two is not compared. Affected: `v0.1.0-beta.3` through `v0.1.0-beta.6`.
 - The scan that finds a heredoc's end, run once for each reading, now takes work that grows in step with the number of heredocs in the command. With 4,000 heredocs the scan took about 5.4 s on the development machine and takes about 6 ms, with the same verdicts (`scripts/lib/parser-heredoc-dialect.test.mjs`). Affected: `v0.1.0-beta.6`.
+- A heredoc body line holding a long run of one character made the end check's work grow with the square of the run; it now grows in step with it; no verdict changed (`scripts/lib/parser-backslash-run.test.mjs`). Affected: `v0.1.0-beta.6`.
 
 ## [0.1.0-beta.6] - 2026-12-06
 

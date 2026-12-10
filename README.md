@@ -51,7 +51,7 @@ do would turn CoalGob into a general command classifier instead of a destruction
 - **Ships:** `scripts/lib/tokenizer.mjs` and `scripts/lib/parser.mjs`—a pure function that takes a
   Bash-style command string and returns a three-valued verdict—and the test suite that pins it
   (`node scripts/test.mjs`). It never executes the command, reads a file, or opens a connection.
-- **Shell readings:** a heredoc's end is compared with the end two bash dialects read: Git for Windows (MSYS) bash, which deletes carriage returns, and GNU bash as on Linux, macOS and WSL, which keeps them. A heredoc read by any other shell (zsh, dash, busybox sh) is not compared with that shell's reading, so a heredoc whose end differs there is not reported as unjudged.
+- **Shell readings:** a heredoc's end is compared with the end two bash dialects read: Git for Windows (MSYS) bash, which deletes carriage returns, and GNU bash as on Linux, macOS and WSL, which keeps them. A heredoc read by any other shell (zsh, dash, busybox sh) is not compared with that shell's reading, so a difference in that shell's reading alone is not reported as unjudged.
 - **Does not exist yet:** an interception hook, a skill, a command, an agent, any interception or emitter code,
   trash routing, a capability probe, and a `plugin/` distribution. You cannot install CoalGob to guard
   anything today. Each absence and the trigger it is owed at is recorded in

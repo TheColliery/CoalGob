@@ -44,13 +44,29 @@ const SHAPES = [
   },
 ];
 
+// F1 (45g3): the shell legs prove something only when bash ran the plain control's marker. A bash that cannot read the
+// script file runs no marker, so the legs skip visibly with this reason rather than pass with no assertion made.
+const PLAIN_CONTROL_ID = 'control: no backslash at all';
+const CONTROL_SKIP_REASON = 'bash did not run the plain control';
+function legSkipReason(controlRanMarker) {
+  return controlRanMarker ? null : CONTROL_SKIP_REASON;
+}
+let plainControlRanCache = null;
+function plainControlRan(t) {
+  if (plainControlRanCache === null) {
+    const control = SHAPES.find((s) => s.id === PLAIN_CONTROL_ID);
+    plainControlRanCache = runShell(t, control.head, 'MARKER-PLAIN-CONTROL').ranMarker;
+  }
+  return plainControlRanCache;
+}
+
 function shapeText(head, command) {
   return head + command + '\nEOF\n';
 }
 
 // Writes the shape to a fresh temp folder, runs bash on it with argv only, and reports whether the marker line ran.
 // The folder is made with mkdtemp; its teardown is registered at once, and it is removed only if its realpath lies under the temp root.
-function runShell(t, shapeHead, marker) {
+function runShell(t, shapeHead, marker, fileName = 'probe.sh', write = true) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-heredoc-shell-'));
   t.after(() => {
     const real = fs.realpathSync.native(dir);
@@ -61,8 +77,8 @@ function runShell(t, shapeHead, marker) {
       t.diagnostic(`teardown refused: ${real} is not under ${root}`);
     }
   });
-  const file = path.join(dir, 'probe.sh');
-  fs.writeFileSync(file, shapeText(shapeHead, `echo ${marker}`));
+  const file = path.join(dir, fileName);
+  if (write) fs.writeFileSync(file, shapeText(shapeHead, `echo ${marker}`));
   const run = spawnSync('bash', [file], { encoding: 'utf8', timeout: SHELL_TIMEOUT_MS });
   const lines = String(run.stdout).split(/\r?\n/);
   return { ranMarker: lines.includes(marker), status: run.status, error: run.error ? String(run.error.message) : null };
@@ -72,6 +88,11 @@ for (const shape of SHAPES) {
   test(`a real shell and the parser agree on where the heredoc ends: ${shape.id}`, (t) => {
     if (!BASH_OK) {
       t.skip(BASH_SKIP_REASON);
+      return;
+    }
+    const skip = legSkipReason(plainControlRan(t));
+    if (skip) {
+      t.skip(skip);
       return;
     }
     const marker = 'MARKER-' + shape.id.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -86,3 +107,22 @@ for (const shape of SHAPES) {
     }
   });
 }
+
+// F1 (45g3): a leg proves something only when bash ran the plain control's marker. A bash that cannot read the script
+// file runs no marker at all, so every leg must skip visibly with the reason below, never pass with no assertion made.
+test('a shell that did not run the plain control makes every shell leg skip, never pass (F1 unit row)', () => {
+  assert.equal(legSkipReason(true), null);
+  assert.equal(legSkipReason(false), CONTROL_SKIP_REASON);
+});
+
+test('a bash that cannot read the script file reports the plain control as not run, and its legs skip (F1 real row)', (t) => {
+  if (!BASH_OK) {
+    t.skip(BASH_SKIP_REASON);
+    return;
+  }
+  const control = SHAPES.find((s) => s.id === 'control: no backslash at all');
+  const unreadable = runShell(t, control.head, 'MARKER-UNREADABLE', 'never-written.sh', false);
+  t.diagnostic(`unreadable file: marker ran in bash: ${unreadable.ranMarker} (bash exit ${unreadable.status})`);
+  assert.equal(unreadable.ranMarker, false, 'a script that was never written cannot run its marker');
+  assert.equal(legSkipReason(unreadable.ranMarker), CONTROL_SKIP_REASON);
+});

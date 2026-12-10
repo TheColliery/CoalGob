@@ -75,11 +75,13 @@ test('the dialect scan visits lines linearly in the number of heredocs (doubling
   }
 });
 
-test(`the heredoc-heavy input at k=4000 parses inside KERNEL_TIME_BUDGET_MS (${KERNEL_TIME_BUDGET_MS} ms)`, () => {
+test(`the heredoc-heavy input at k=4000 parses inside KERNEL_TIME_BUDGET_MS (${KERNEL_TIME_BUDGET_MS} ms)`, (t) => {
   const input = joinedBodies(4000);
   const t0 = process.hrtime.bigint();
   const r = parseCommand(input);
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  // F3 (45g3): the measured time is recorded on every leg, pass or fail, so CI's reading is in the log.
+  t.diagnostic(`parse took ${ms.toFixed(1)} ms (budget ${KERNEL_TIME_BUDGET_MS} ms)`);
   assert.equal(r.verdict, 'OUT_OF_SCOPE');
   assert.ok(ms < KERNEL_TIME_BUDGET_MS, `parse took ${ms.toFixed(1)} ms, budget ${KERNEL_TIME_BUDGET_MS} ms`);
 });

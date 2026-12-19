@@ -111,3 +111,125 @@ test('removeTree removes a folder inside its root', (t) => {
   removeTree(inner, { root: rootA });
   assert.equal(fs.existsSync(inner), false, 'the folder inside the root is removed as before');
 });
+
+// 61g1: THE PATH THAT IS CHECKED IS THE PATH THAT IS DELETED. Each cell names a spelling the teardown must judge the way the system reads it. A link is a
+// Windows junction (a POSIX symlink on the other legs). A link that cannot be made skips visibly in its own test, never a bare return.
+const spell = (...parts) => parts.join(path.sep); // a plain join: no normalising, so a '..' stays in the string the teardown is handed
+function makeLink(target, link) {
+  try { fs.symlinkSync(target, link, 'junction'); return true; } catch { return false; }
+}
+function parentFolder(t, tag) {
+  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `cb-teardown-${tag}-`)));
+  t.after(() => removeTree(parent));
+  return parent;
+}
+function markedFolder(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const marker = path.join(dir, 'marker.txt');
+  fs.writeFileSync(marker, 'x');
+  return marker;
+}
+
+// The spelling reaches the folder outside the root through a link and a '..': the teardown must refuse it, not judge the text and delete through the link.
+test('removeTree refuses a link then .. spelling that reaches a folder outside the root, and keeps that folder', (t) => {
+  const parent = parentFolder(t, 'dotdot-link');
+  const root = path.join(parent, 'root');
+  fs.mkdirSync(root);
+  const outsideMarker = markedFolder(path.join(parent, 'outside'));
+  if (!makeLink(path.join(parent, 'outside'), path.join(root, 'link'))) { t.skip('a link cannot be made on this account, so the link-then-.. cell cannot be built here'); return; }
+  assert.throws(() => removeTree(spell(root, 'link', '..', 'outside'), { root }), (e) => e instanceof Error && e.message.includes('..'));
+  assert.equal(fs.existsSync(outsideMarker), true, 'the folder the spelling reaches outside the root survives');
+});
+
+test('removeTree refuses a link then .. spelling to a folder that does not exist yet, and deletes nothing', (t) => {
+  const parent = parentFolder(t, 'dotdot-missing');
+  const root = path.join(parent, 'root');
+  fs.mkdirSync(root);
+  const outsideMarker = markedFolder(path.join(parent, 'outside'));
+  if (!makeLink(path.join(parent, 'outside'), path.join(root, 'link'))) { t.skip('a link cannot be made on this account, so the link-then-.. missing cell cannot be built here'); return; }
+  assert.throws(() => removeTree(spell(root, 'link', '..', 'missing'), { root }), (e) => e instanceof Error);
+  assert.equal(fs.existsSync(outsideMarker), true, 'the folder outside the root survives');
+});
+
+test('removeTree refuses a .. after a folder that does not exist, and keeps the folder the spelling names', (t) => {
+  const parent = parentFolder(t, 'missing-dotdot');
+  const root = path.join(parent, 'root');
+  const kept = markedFolder(path.join(root, 'kept'));
+  assert.throws(() => removeTree(spell(root, 'missing', '..', 'kept'), { root }), (e) => e instanceof Error);
+  assert.equal(fs.existsSync(kept), true, 'the folder kept inside the root survives');
+});
+
+test('removeTree refuses a link inside the root that points outside it, and keeps the folder it points to', (t) => {
+  const parent = parentFolder(t, 'escape-link');
+  const root = path.join(parent, 'root');
+  fs.mkdirSync(root);
+  const outsideMarker = markedFolder(path.join(parent, 'outside'));
+  if (!makeLink(path.join(parent, 'outside'), path.join(root, 'escape'))) { t.skip('a link cannot be made on this account, so the escaping-link cell cannot be built here'); return; }
+  assert.throws(() => removeTree(path.join(root, 'escape'), { root }), (e) => e instanceof Error);
+  assert.equal(fs.existsSync(outsideMarker), true, 'the folder the link points to outside the root survives');
+});
+
+// The system is asked first: where it refuses the trailing-separator spelling of a file (ENOTDIR, the POSIX legs) the teardown must refuse and delete nothing;
+// where it reads the spelling as the file (Windows) the teardown must delete that file's real path. The branch taken is named in the test's diagnostic.
+test('removeTree on a file spelled with a trailing separator follows what the system reads: refused where it is refused, the file where it is read as one', (t) => {
+  const parent = parentFolder(t, 'trailing-sep');
+  const root = path.join(parent, 'root');
+  fs.mkdirSync(root);
+  const file = path.join(root, 'file.txt');
+  fs.writeFileSync(file, 'x');
+  const spelled = file + path.sep;
+  let reading = 'file';
+  try { fs.statSync(spelled); } catch (e) { reading = e.code; }
+  t.diagnostic(`the system reads the trailing-separator spelling as: ${reading}`);
+  if (reading === 'file') {
+    removeTree(spelled, { root });
+    assert.equal(fs.existsSync(file), false, 'the file is removed by its real path');
+  } else {
+    assert.throws(() => removeTree(spelled, { root }), (e) => e instanceof Error);
+    assert.equal(fs.existsSync(file), true, 'the file survives a refused spelling');
+  }
+});
+
+// The real path is the one rm receives. The spy never deletes, so this cell is safe on every platform and is the cell that kills mutant A.
+test('removeTree hands rm the real path of a link inside the root that points to a folder inside the root', (t) => {
+  const parent = parentFolder(t, 'real-path');
+  const root = path.join(parent, 'root');
+  const inner = path.join(root, 'inner');
+  fs.mkdirSync(inner, { recursive: true });
+  if (!makeLink(inner, path.join(root, 'alias'))) { t.skip('a link cannot be made on this account, so the real-path cell cannot be built here'); return; }
+  const seen = [];
+  removeTree(path.join(root, 'alias'), { root, rm: (p) => { seen.push(p); } });
+  assert.deepEqual(seen, [fs.realpathSync.native(inner)], 'rm received the real path, not the link spelling');
+});
+
+test('removeTree hands rm the real path when the target is spelled relative to the working folder', (t) => {
+  const parent = parentFolder(t, 'relative-real');
+  const root = path.join(parent, 'root');
+  const inner = path.join(root, 'inner');
+  fs.mkdirSync(inner, { recursive: true });
+  const before = process.cwd();
+  const seen = [];
+  process.chdir(root);
+  try {
+    removeTree('inner', { root, rm: (p) => { seen.push(p); } });
+  } finally {
+    process.chdir(before); // restored before the parent folder is removed in t.after, so no live cwd blocks it
+  }
+  assert.deepEqual(seen, [fs.realpathSync.native(inner)], 'rm received the real path of the relative target');
+});
+
+// Mutant B: with the empty-target refusal removed, the working folder (inside the root) would be judged and handed to rm. The spy must never be called.
+test('removeTree refuses an empty target even when the working folder sits inside the root', (t) => {
+  const parent = parentFolder(t, 'empty-cwd');
+  const work = path.join(parent, 'work');
+  fs.mkdirSync(work);
+  const before = process.cwd();
+  let calls = 0;
+  process.chdir(work);
+  try {
+    assert.throws(() => removeTree('', { root: parent, rm: () => { calls += 1; } }), (e) => e instanceof Error);
+  } finally {
+    process.chdir(before);
+  }
+  assert.equal(calls, 0, 'rm was never called for the empty target');
+});

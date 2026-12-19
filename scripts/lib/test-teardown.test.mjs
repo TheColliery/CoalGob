@@ -188,6 +188,23 @@ test('removeTree refuses a file spelled with a trailing separator on every platf
   assert.equal(fs.existsSync(file), true, 'the file survives');
 });
 
+// A final '.' segment names a folder as a trailing separator does, but it ends in no separator, so the trailing-separator check never sees it. The teardown
+// refuses the segment before anything resolves, on every platform, and the spy is never called.
+test('removeTree refuses a file spelled with a final . segment on every platform, and deletes nothing', (t) => {
+  const parent = parentFolder(t, 'dot-segment');
+  const root = path.join(parent, 'root');
+  fs.mkdirSync(root);
+  const file = path.join(root, 'file.txt');
+  fs.writeFileSync(file, 'x');
+  let calls = 0;
+  const rm = () => { calls += 1; };
+  for (const spelled of [file + path.sep + '.', file + '/.', file + '\\.']) {
+    assert.throws(() => removeTree(spelled, { root, rm }), (e) => e instanceof Error, `refused: ${JSON.stringify(spelled)}`);
+  }
+  assert.equal(calls, 0, 'rm was never called for a file spelled with a . segment');
+  assert.equal(fs.existsSync(file), true, 'the file survives');
+});
+
 // The real path is the one rm receives. The spy never deletes, so this cell is safe on every platform and is the cell that kills mutant A.
 test('removeTree hands rm the real path of a link inside the root that points to a folder inside the root', (t) => {
   const parent = parentFolder(t, 'real-path');

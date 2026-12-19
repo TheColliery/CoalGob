@@ -22,8 +22,8 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
 // link/.. as text while the system follows the link. An absolute target is used as written; a relative one is joined as text to the working folder.
 // fs.realpathSync.native follows a link the target runs through or is, so a link is judged by where it points. Where a folder does not exist the walk steps up
 // to the nearest folder that does and re-appends the missing tail. The walk steps up on ENOENT only: a spelling the system refuses because a part that must be
-// a folder is a file (ENOTDIR, e.g. a file name with a trailing separator) is refused here too, never reduced to that file. A '..' never reaches that tail:
-// assertNoDotDot refuses it first. A trailing separator is judged by the system's stat, never by realpath (assertFolderSpelling): realpath accepts one on
+// a folder is a file (ENOTDIR, e.g. a file name with a trailing separator) is refused here too, never reduced to that file. A '.' or '..' segment never reaches
+// that tail: assertNoDotSegment refuses it first. A trailing separator is judged by the system's stat, never by realpath (assertFolderSpelling): realpath accepts one on
 // a file on macOS, where the system refuses that spelling. The real path this returns is the one removeTree deletes. A refusal throws and deletes nothing.
 function resolveForContainment(target) {
   let probe = path.isAbsolute(target) ? target : process.cwd() + path.sep + target;
@@ -37,11 +37,11 @@ function resolveForContainment(target) {
     }
   }
 }
-// A '..' segment is refused before any path is judged. Measured on this Windows box: realpath.native of R\missing\..\kept returns R\kept, so the spelling
-// would be judged one way here and another way where the system follows a link. A caller names the folder itself; path.join, which every caller uses, has
-// already removed a '..' it could collapse.
-function assertNoDotDot(dir) {
-  if (dir.split(/[\\/]/).includes('..')) throw new Error(`removeTree refused: target "${dir}" has a ".." segment; name the folder itself; nothing was deleted`);
+// A '.' or '..' segment is refused before any path is judged. Measured on this Windows box: realpath.native of R\missing\..\kept returns R\kept, so the spelling
+// would be judged one way here and another way where the system follows a link. A final '.' names a folder as a trailing separator does, so it is refused too.
+// A caller names the folder itself; path.join, which every caller uses, has already removed both segments where it could collapse them.
+function assertNoDotSegment(dir) {
+  if (dir.split(/[\\/]/).some((seg) => seg === '.' || seg === '..')) throw new Error(`removeTree refused: target "${dir}" has a "." or ".." segment; name the folder itself; nothing was deleted`);
 }
 // A trailing separator names a folder, so the real path must be a directory when it exists. The judge is stat, never realpath: realpath returns a file's real
 // path for that spelling on macOS, where the system refuses it. A real path that does not exist (the walk stepped over a missing tail) is not refused here;
@@ -58,7 +58,7 @@ function assertFolderSpelling(dir, targetReal) {
 // Returns the real path it checked; removeTree deletes that path and no other spelling of it.
 function assertInsideRoot(dir, root) {
   if (typeof dir !== 'string' || dir === '') throw new Error(`removeTree refused: target "${dir}" is not a non-empty path (root "${root}"); nothing was deleted`);
-  assertNoDotDot(dir);
+  assertNoDotSegment(dir);
   let rootReal;
   let targetReal;
   try { rootReal = fs.realpathSync.native(root); } catch (e) { throw new Error(`removeTree refused: root "${root}" cannot be resolved (target "${dir}"); nothing was deleted`, { cause: e }); }

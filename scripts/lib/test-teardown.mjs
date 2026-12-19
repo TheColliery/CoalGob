@@ -23,7 +23,8 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
 // fs.realpathSync.native follows a link the target runs through or is, so a link is judged by where it points. Where a folder does not exist the walk steps up
 // to the nearest folder that does and re-appends the missing tail. The walk steps up on ENOENT only: a spelling the system refuses because a part that must be
 // a folder is a file (ENOTDIR, e.g. a file name with a trailing separator) is refused here too, never reduced to that file. A '..' never reaches that tail:
-// assertNoDotDot refuses it first. The real path this returns is the one removeTree deletes. A refusal throws and deletes nothing.
+// assertNoDotDot refuses it first. A trailing separator is judged by the system's stat, never by realpath (assertFolderSpelling): realpath accepts one on
+// a file on macOS, where the system refuses that spelling. The real path this returns is the one removeTree deletes. A refusal throws and deletes nothing.
 function resolveForContainment(target) {
   let probe = path.isAbsolute(target) ? target : process.cwd() + path.sep + target;
   const rest = [];
@@ -42,6 +43,18 @@ function resolveForContainment(target) {
 function assertNoDotDot(dir) {
   if (dir.split(/[\\/]/).includes('..')) throw new Error(`removeTree refused: target "${dir}" has a ".." segment; name the folder itself; nothing was deleted`);
 }
+// A trailing separator names a folder, so the real path must be a directory when it exists. The judge is stat, never realpath: realpath returns a file's real
+// path for that spelling on macOS, where the system refuses it. A real path that does not exist (the walk stepped over a missing tail) is not refused here;
+// rm finds nothing there, as before. A bare root (a directory) passes.
+function assertFolderSpelling(dir, targetReal) {
+  if (!/[\\/]$/.test(dir)) return;
+  let st;
+  try { st = fs.statSync(targetReal); } catch (e) {
+    if (e.code === 'ENOENT') return;
+    throw new Error(`removeTree refused: target "${dir}" cannot be read; nothing was deleted`, { cause: e });
+  }
+  if (!st.isDirectory()) throw new Error(`removeTree refused: target "${dir}" ends with a separator but names a file; nothing was deleted`);
+}
 // Returns the real path it checked; removeTree deletes that path and no other spelling of it.
 function assertInsideRoot(dir, root) {
   if (typeof dir !== 'string' || dir === '') throw new Error(`removeTree refused: target "${dir}" is not a non-empty path (root "${root}"); nothing was deleted`);
@@ -54,6 +67,7 @@ function assertInsideRoot(dir, root) {
   if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`removeTree refused: target "${dir}" resolves to "${targetReal}", which is not strictly inside root "${root}"; nothing was deleted`);
   }
+  assertFolderSpelling(dir, targetReal);
   return targetReal;
 }
 

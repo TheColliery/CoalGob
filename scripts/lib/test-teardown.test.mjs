@@ -169,9 +169,9 @@ test('removeTree refuses a link inside the root that points outside it, and keep
   assert.equal(fs.existsSync(outsideMarker), true, 'the folder the link points to outside the root survives');
 });
 
-// The system is asked first: where it refuses the trailing-separator spelling of a file (ENOTDIR, the POSIX legs) the teardown must refuse and delete nothing;
-// where it reads the spelling as the file (Windows) the teardown must delete that file's real path. The branch taken is named in the test's diagnostic.
-test('removeTree on a file spelled with a trailing separator follows what the system reads: refused where it is refused, the file where it is read as one', (t) => {
+// A trailing separator names a folder. Windows reads the spelling as the file, and macOS's realpath accepts it, so the teardown must refuse it on every platform
+// whatever the system's stat says; the stat result is only a diagnostic here.
+test('removeTree refuses a file spelled with a trailing separator on every platform, and deletes nothing', (t) => {
   const parent = parentFolder(t, 'trailing-sep');
   const root = path.join(parent, 'root');
   fs.mkdirSync(root);
@@ -180,14 +180,12 @@ test('removeTree on a file spelled with a trailing separator follows what the sy
   const spelled = file + path.sep;
   let reading = 'file';
   try { fs.statSync(spelled); } catch (e) { reading = e.code; }
-  t.diagnostic(`the system reads the trailing-separator spelling as: ${reading}`);
-  if (reading === 'file') {
-    removeTree(spelled, { root });
-    assert.equal(fs.existsSync(file), false, 'the file is removed by its real path');
-  } else {
-    assert.throws(() => removeTree(spelled, { root }), (e) => e instanceof Error);
-    assert.equal(fs.existsSync(file), true, 'the file survives a refused spelling');
-  }
+  t.diagnostic(`the system's own reading (stat) of the trailing-separator spelling: ${reading}`);
+  // On every platform the spelling names a folder, so the teardown refuses it before rm is reached, whatever the system reads.
+  let calls = 0;
+  assert.throws(() => removeTree(spelled, { root, rm: () => { calls += 1; } }), (e) => e instanceof Error);
+  assert.equal(calls, 0, 'rm was never called for a file spelled as a folder');
+  assert.equal(fs.existsSync(file), true, 'the file survives');
 });
 
 // The real path is the one rm receives. The spy never deletes, so this cell is safe on every platform and is the cell that kills mutant A.
